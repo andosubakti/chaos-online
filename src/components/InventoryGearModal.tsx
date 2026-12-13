@@ -1,33 +1,43 @@
-import { useMemo, useRef, useState } from 'react';
-import { Award, RotateCcw, Upload, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Award, X } from 'lucide-react';
 import {
+  ARMOR_CATALOG,
+  ARMOR_SLOTS,
   CLASS_CONFIGS,
   FACTION_CONFIGS,
+  getArmorById,
   getCharacterJobTitle,
+  getEquippedArmorTotals,
   getWeaponById,
   getWeaponTier,
   JOB_SELECT_LEVEL,
   WEAPON_CATALOG,
 } from '../game/rules';
-import type { AccessoryItem, FactionId, HudSnapshot, WeaponItem } from '../game/types';
+import type {
+  AccessoryItem,
+  ArmorItem,
+  ArmorSlot,
+  FactionId,
+  HudSnapshot,
+  WeaponItem,
+} from '../game/types';
 import { BagItemIconSvg, WeaponIconSvg } from './WeaponItemIcons';
 
 interface InventoryGearModalProps {
   hud: HudSnapshot;
   onClose: () => void;
   onEquipWeapon: (weaponId: string) => { ok: boolean; message: string };
+  onEquipArmor: (armorId: string) => { ok: boolean; message: string };
   onEquipAccessory: (itemId: string | null, slot: 'ring' | 'amulet') => void;
   onUsePotion: (kind: 'hp' | 'fp') => void;
   onOpenJobModal: () => void;
-  onImportGlb: (file: File) => Promise<{ ok: boolean; message: string }>;
-  onResetGlb: () => void;
 }
 
-type BagTab = 'all' | 'weapons' | 'accessories' | 'materials' | 'consumables';
+type BagTab = 'all' | 'weapons' | 'armors' | 'accessories' | 'items';
 
 interface BagCellItem {
   key: string;
-  category: 'weapon' | 'accessory' | 'material' | 'consumable';
+  category: 'weapon' | 'armor' | 'accessory' | 'material' | 'consumable';
   name: string;
   shortLabel: string;
   subtitle: string;
@@ -40,9 +50,14 @@ interface BagCellItem {
   desc: string;
   statsLine?: string;
   weapon?: WeaponItem;
+  armor?: ArmorItem;
   accessory?: AccessoryItem;
   potionKind?: 'hp' | 'fp';
   iconKind?:
+    | 'helm'
+    | 'armor'
+    | 'gloves'
+    | 'boots'
     | 'primeOre'
     | 'ignis'
     | 'favor'
@@ -54,10 +69,17 @@ interface BagCellItem {
     | 'amulet';
 }
 
+function getArmorSlotIcon(slot: ArmorSlot): 'helm' | 'armor' | 'gloves' | 'boots' {
+  if (slot === 'helm') return 'helm';
+  if (slot === 'gloves') return 'gloves';
+  if (slot === 'boots') return 'boots';
+  return 'armor';
+}
+
 const FACTION_PORTRAITS: Record<FactionId, string> = {
-  iron: '/src/assets/images/faction_iron_dominion_1797169810818.jpg',
-  terra: '/src/assets/images/faction_terra_union_1797169812640.jpg',
-  astral: '/src/assets/images/faction_astral_order_1797169812593.jpg',
+  iron: '/src/assets/images/faction_iron_dark_scifi_1797174009363.jpg',
+  terra: '/src/assets/images/faction_terra_dark_scifi_1797174010600.jpg',
+  astral: '/src/assets/images/faction_astral_dark_scifi_1797174013967.jpg',
 };
 
 const RARITY_STYLES: Record<string, { color: string; label: string }> = {
@@ -73,16 +95,14 @@ export function InventoryGearModal({
   hud,
   onClose,
   onEquipWeapon,
+  onEquipArmor,
   onEquipAccessory,
   onUsePotion,
   onOpenJobModal,
-  onImportGlb,
-  onResetGlb,
 }: InventoryGearModalProps) {
   const [activeBag, setActiveBag] = useState<BagTab>('all');
   const [selectedKey, setSelectedKey] = useState<string | null>(`weapon_${hud.equippedWeaponId}`);
   const [feedback, setFeedback] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const cfg = FACTION_CONFIGS[hud.faction];
   const cls = hud.classId ? CLASS_CONFIGS[hud.classId] : null;
@@ -90,8 +110,9 @@ export function InventoryGearModal({
   const equippedWeapon = getWeaponById(hud.equippedWeaponId, hud.faction);
   const wTier = getWeaponTier(hud.weaponLevel);
   const aTier = getWeaponTier(hud.armorLevel);
+  const armorTotals = getEquippedArmorTotals(hud.equippedArmor, hud.faction);
 
-  // Build RF Bag Cell Items
+  // Build Inventory Cell Items
   const allBagItems = useMemo<BagCellItem[]>(() => {
     const list: BagCellItem[] = [];
 
@@ -121,6 +142,36 @@ export function InventoryGearModal({
         desc: w.desc,
         statsLine: `+${w.attackBonus} ATK · Jarak ${w.range}m · Kritis +${Math.round(w.critPct * 100)}% · PT ${w.ptType.toUpperCase()}`,
         weapon: w,
+      });
+    }
+
+    // 2. Owned Armor Pieces (Helm, Atasan, Bawahan, Tangan, Sepatu)
+    for (const aid of hud.inventory.armors) {
+      const a = ARMOR_CATALOG[aid];
+      if (!a) continue;
+      const rStyle = RARITY_STYLES[a.rarity] ?? RARITY_STYLES.normal;
+      const isEq = hud.equippedArmor[a.slot] === a.id;
+      const lockedReason =
+        hud.level < a.minLevel
+          ? `Butuh Lv.${a.minLevel}`
+          : a.faction !== hud.faction
+            ? `Khusus ${FACTION_CONFIGS[a.faction].name}`
+            : undefined;
+      list.push({
+        key: `armor_${a.id}`,
+        category: 'armor',
+        name: a.name,
+        shortLabel: `${a.slotLabel} T${a.tier}`,
+        subtitle: `${a.slotLabel} · ${a.tierLabel} · Min Lv.${a.minLevel}`,
+        rarityColor: a.accentHex || rStyle.color,
+        rarityLabel: rStyle.label,
+        upgradeBadge: isEq && hud.armorLevel > 0 ? `+${hud.armorLevel}` : `Lv.${a.minLevel}`,
+        equipped: isEq,
+        lockedReason,
+        desc: a.desc,
+        statsLine: `+${a.defBonus} DEF · +${a.hpBonus} HP${a.energyBonus > 0 ? ` · +${a.energyBonus} FP` : ''}`,
+        armor: a,
+        iconKind: getArmorSlotIcon(a.slot),
       });
     }
 
@@ -263,15 +314,15 @@ export function InventoryGearModal({
   const filteredItems = useMemo(() => {
     if (activeBag === 'all') return allBagItems;
     if (activeBag === 'weapons') return allBagItems.filter((i) => i.category === 'weapon');
+    if (activeBag === 'armors') return allBagItems.filter((i) => i.category === 'armor');
     if (activeBag === 'accessories') return allBagItems.filter((i) => i.category === 'accessory');
-    if (activeBag === 'materials') return allBagItems.filter((i) => i.category === 'material');
-    return allBagItems.filter((i) => i.category === 'consumable');
+    return allBagItems.filter((i) => i.category === 'material' || i.category === 'consumable');
   }, [allBagItems, activeBag]);
 
   const selectedItem =
     allBagItems.find((i) => i.key === selectedKey) ?? filteredItems[0] ?? null;
 
-  // Classic RF 20-slot (5 cols × 4 rows) grid per bag tab
+  // Classic 20-slot (5 cols × 4 rows) grid per bag tab
   const gridSlots: Array<BagCellItem | null> = Array.from({ length: 20 }, (_, idx) => {
     return filteredItems[idx] ?? null;
   });
@@ -279,6 +330,9 @@ export function InventoryGearModal({
   const handleActivateItem = (item: BagCellItem) => {
     if (item.weapon) {
       const res = onEquipWeapon(item.weapon.id);
+      setFeedback({ text: res.message, tone: res.ok ? 'ok' : 'err' });
+    } else if (item.armor) {
+      const res = onEquipArmor(item.armor.id);
       setFeedback({ text: res.message, tone: res.ok ? 'ok' : 'err' });
     } else if (item.accessory) {
       const currentlyEquipped =
@@ -297,13 +351,11 @@ export function InventoryGearModal({
     }
   };
 
-  const armorPieces: Array<{ label: string; icon: 'helm' | 'armor' | 'gloves' | 'boots' }> = [
-    { label: 'Helm', icon: 'helm' },
-    { label: 'Atasan', icon: 'armor' },
-    { label: 'Bawahan', icon: 'armor' },
-    { label: 'Tangan', icon: 'gloves' },
-    { label: 'Sepatu', icon: 'boots' },
-  ];
+  const equippedArmorSlots = ARMOR_SLOTS.map((slot) => ({
+    slot,
+    item: getArmorById(hud.equippedArmor[slot], hud.faction, slot),
+    icon: getArmorSlotIcon(slot),
+  }));
 
   return (
     <div
@@ -371,25 +423,44 @@ export function InventoryGearModal({
           <div className="lg:col-span-6 p-4 bg-[#0b1220] border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col justify-between gap-3">
             {/* Paper-Doll 3-Column Equipment Diagram */}
             <div className="grid grid-cols-12 gap-2.5 items-stretch">
-              {/* Left Armor Column (5 RF Armor Slots) */}
+              {/* Left Armor Column (5 Interactive Armor Slots) */}
               <div className="col-span-3 flex flex-col justify-between gap-1.5">
-                {armorPieces.map((piece) => (
-                  <div
-                    key={piece.label}
-                    className="relative h-14 rounded-xs bg-[#070c17] border border-slate-700/90 flex flex-col items-center justify-center p-1"
-                    title={`${cfg.armorSetName} (${piece.label}) +${hud.armorLevel}`}
-                  >
-                    <BagItemIconSvg kind={piece.icon} color="#38bdf8" className="w-6 h-6" />
-                    <span className="text-[9px] text-slate-400 leading-none mt-0.5 truncate max-w-full">
-                      {piece.label}
-                    </span>
-                    {hud.armorLevel > 0 && (
-                      <span className="absolute top-0.5 right-1 font-mono-num text-[9px] font-bold text-sky-300">
-                        +{hud.armorLevel}
+                {equippedArmorSlots.map(({ slot, item, icon }) => {
+                  const isSel = selectedKey === `armor_${item.id}`;
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() => {
+                        setActiveBag('armors');
+                        setSelectedKey(`armor_${item.id}`);
+                      }}
+                      className="relative h-14 rounded-xs bg-[#070c17] flex flex-col items-center justify-center p-1 cursor-pointer hover:bg-[#0e172a]"
+                      style={{
+                        border: isSel
+                          ? '2px solid #facc15'
+                          : `1.5px solid ${item.tier === 1 ? 'rgba(100, 116, 139, 0.7)' : item.accentHex}`,
+                      }}
+                      title={`${item.name} (${item.tierLabel})${hud.armorLevel > 0 ? ` +${hud.armorLevel}` : ''}`}
+                    >
+                      <BagItemIconSvg kind={icon} color={item.accentHex} className="w-6 h-6" />
+                      <span className="text-[9px] text-slate-300 leading-none mt-0.5 truncate max-w-full">
+                        {item.slotLabel}
                       </span>
-                    )}
-                  </div>
-                ))}
+                      <span
+                        className="absolute top-0.5 left-1 font-mono-num text-[8px] font-bold"
+                        style={{ color: item.accentHex }}
+                      >
+                        Lv.{item.minLevel}
+                      </span>
+                      {hud.armorLevel > 0 && (
+                        <span className="absolute top-0.5 right-1 font-mono-num text-[9px] font-bold text-sky-300">
+                          +{hud.armorLevel}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Center Character Visual + Primary Weapon & Offhand */}
@@ -585,9 +656,9 @@ export function InventoryGearModal({
                   <div className="font-mono-num font-bold text-cyan-300">{hud.maxEnergy}</div>
                 </div>
                 <div>
-                  <div className="text-slate-500 text-[10px]">Zirah Favor</div>
+                  <div className="text-slate-500 text-[10px]">DEF Zirah</div>
                   <div className="font-mono-num font-bold text-sky-300">
-                    +{aTier.armorDefenseBonus} DEF
+                    +{armorTotals.totalDef + aTier.armorDefenseBonus} DEF
                   </div>
                 </div>
                 <div>
@@ -597,6 +668,11 @@ export function InventoryGearModal({
                   </div>
                 </div>
               </div>
+              {armorTotals.setBonusLabel && (
+                <div className="px-2 py-1 rounded-xs bg-amber-950/40 border border-amber-400/50 text-center text-[10px] font-display font-bold text-amber-200">
+                  {armorTotals.setBonusLabel}
+                </div>
+              )}
               <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-slate-800/80 text-center text-[10px]">
                 <div className="bg-[#0b1220] py-1 rounded-xs">
                   <span className="text-slate-400">Melee PT </span>
@@ -616,61 +692,20 @@ export function InventoryGearModal({
                 </div>
               </div>
             </div>
-
-            {/* Optional Custom .GLB Character Importer (e.g. Quaternius Fantasy/Sci-Fi GLB packs) */}
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xs bg-[#070c17] border border-slate-800 text-[11px]">
-              <span className="text-slate-400 truncate">
-                Model 3D Kustom (.glb Quaternius):
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".glb,.gltf"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const res = await onImportGlb(file);
-                    setFeedback({ text: res.message, tone: res.ok ? 'ok' : 'err' });
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex items-center gap-1 px-2 py-1 rounded-xs bg-slate-800 text-cyan-300 border border-slate-700 hover:border-cyan-400 cursor-pointer"
-                >
-                  <Upload className="w-3 h-3" />
-                  Impor .GLB
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetGlb();
-                    setFeedback({ text: 'Model 3D dikembalikan ke standar.', tone: 'ok' });
-                  }}
-                  title="Kembalikan Model Standar"
-                  className="p-1 rounded-xs bg-slate-800 text-slate-400 hover:text-white border border-slate-700 cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
           </div>
 
           {/* RIGHT PANE (6 cols): AUTHENTIC RF 5-BAG 20-SLOT GRID + ITEM INSPECTOR */}
           <div className="lg:col-span-6 p-4 flex flex-col justify-between gap-3 bg-[#0d1526]">
             <div className="space-y-3">
-              {/* Classic RF 5-Bag Selector Tabs */}
+              {/* 5-Tab Inventory Selector */}
               <div className="grid grid-cols-5 gap-1">
                 {(
                   [
                     { id: 'all' as const, label: '1 · Semua' },
                     { id: 'weapons' as const, label: '2 · Senjata' },
-                    { id: 'accessories' as const, label: '3 · Aksesori' },
-                    { id: 'materials' as const, label: '4 · Talik' },
-                    { id: 'consumables' as const, label: '5 · Ramuan' },
+                    { id: 'armors' as const, label: '3 · Zirah' },
+                    { id: 'accessories' as const, label: '4 · Aksesori' },
+                    { id: 'items' as const, label: '5 · Item' },
                   ] as const
                 ).map((tab) => {
                   const active = activeBag === tab.id;
@@ -678,7 +713,24 @@ export function InventoryGearModal({
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setActiveBag(tab.id)}
+                      onClick={() => {
+                        setActiveBag(tab.id);
+                        const nextList =
+                          tab.id === 'all'
+                            ? allBagItems
+                            : tab.id === 'weapons'
+                              ? allBagItems.filter((i) => i.category === 'weapon')
+                              : tab.id === 'armors'
+                                ? allBagItems.filter((i) => i.category === 'armor')
+                                : tab.id === 'accessories'
+                                  ? allBagItems.filter((i) => i.category === 'accessory')
+                                  : allBagItems.filter(
+                                      (i) => i.category === 'material' || i.category === 'consumable',
+                                    );
+                        if (nextList.length > 0) {
+                          setSelectedKey(nextList[0].key);
+                        }
+                      }}
                       className={`py-1.5 px-1 rounded-xs text-[10px] font-display font-bold truncate cursor-pointer border ${
                         active
                           ? 'bg-cyan-400 text-slate-950 border-cyan-300'
@@ -826,6 +878,21 @@ export function InventoryGearModal({
                             : selectedItem.lockedReason
                               ? selectedItem.lockedReason
                               : 'Pasang Senjata'}
+                        </button>
+                      )}
+
+                      {selectedItem.armor && (
+                        <button
+                          type="button"
+                          disabled={selectedItem.equipped || Boolean(selectedItem.lockedReason)}
+                          onClick={() => handleActivateItem(selectedItem)}
+                          className="px-4 py-1.5 rounded-xs text-xs font-display font-bold bg-sky-400 text-slate-950 hover:bg-sky-300 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                        >
+                          {selectedItem.equipped
+                            ? 'Sedang Dipakai'
+                            : selectedItem.lockedReason
+                              ? selectedItem.lockedReason
+                              : 'Pasang Zirah'}
                         </button>
                       )}
 

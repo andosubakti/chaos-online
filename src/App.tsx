@@ -5,12 +5,14 @@ import { InventoryGearModal } from './components/InventoryGearModal';
 import { JobChangeModal } from './components/JobChangeModal';
 import { NpcModal } from './components/NpcModal';
 import { StatusModal } from './components/StatusModal';
+import { WorldMapModal } from './components/WorldMapModal';
 import { AetherisEngine } from './game/engine';
-import { loadProgress } from './game/rules';
+import { loadProgress, MAP_CONFIGS } from './game/rules';
 import type {
   FactionId,
   GameScreenState,
   HudSnapshot,
+  MapId,
   NpcRole,
   PersistedProgress,
 } from './game/types';
@@ -27,6 +29,7 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [jobModalOpen, setJobModalOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
   const [activeNpc, setActiveNpc] = useState<{
     role: NpcRole;
     faction: FactionId;
@@ -39,6 +42,7 @@ export default function App() {
     onOpenNpc: (npc: { role: NpcRole; faction: FactionId; name: string; title: string }) => {
       setInventoryOpen(false);
       setJobModalOpen(false);
+      setMapOpen(false);
       setActiveNpc(npc);
     },
     onScreenStateChange: (st: GameScreenState) => {
@@ -47,6 +51,7 @@ export default function App() {
         setActiveNpc(null);
         setInventoryOpen(false);
         setJobModalOpen(false);
+        setMapOpen(false);
       }
     },
   });
@@ -63,15 +68,18 @@ export default function App() {
     });
     engineRef.current = engine;
 
-    // Support ?autostart=1 (and optional ?faction=iron|terra|astral) for instant launch
+    // Support ?autostart=1 (& optional ?faction=iron|terra|astral&map=iron_hq|terra_hq|astral_hq|crag_mine&nearPortal=1)
     const params = new URLSearchParams(window.location.search);
     const factionParam = params.get('faction') as FactionId | null;
     const initialFaction: FactionId =
       factionParam && ['iron', 'terra', 'astral'].includes(factionParam) ? factionParam : 'iron';
+    const mapParam = params.get('map') as MapId | null;
+    const validMap: MapId | null = mapParam && mapParam in MAP_CONFIGS ? mapParam : null;
+    const nearPortal = params.get('nearPortal') === '1';
 
     if (params.get('autostart') === '1') {
       setSelectedFaction(initialFaction);
-      engine.startGame(initialFaction, null);
+      engine.startGame(initialFaction, null, validMap, nearPortal);
     }
 
     return () => {
@@ -80,23 +88,41 @@ export default function App() {
     };
   }, []);
 
-  // Global [I] (RF Inventory) and [J] (RF Job Career Tree) shortcuts while playing
+  // Global [I] (Inventory), [J] (Pohon Job), [M] (Peta 4 Zona), and [Esc] modal-close shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (screenState !== 'playing') return;
+      if (e.code === 'Escape' && !e.repeat) {
+        if (mapOpen || inventoryOpen || jobModalOpen || activeNpc) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          setMapOpen(false);
+          setInventoryOpen(false);
+          setJobModalOpen(false);
+          setActiveNpc(null);
+          return;
+        }
+      }
       if (e.code === 'KeyI' && !e.repeat) {
         setActiveNpc(null);
         setJobModalOpen(false);
+        setMapOpen(false);
         setInventoryOpen((v) => !v);
       } else if (e.code === 'KeyJ' && !e.repeat) {
         setActiveNpc(null);
         setInventoryOpen(false);
+        setMapOpen(false);
         setJobModalOpen((v) => !v);
+      } else if (e.code === 'KeyM' && !e.repeat) {
+        setActiveNpc(null);
+        setInventoryOpen(false);
+        setJobModalOpen(false);
+        setMapOpen((v) => !v);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [screenState]);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [screenState, mapOpen, inventoryOpen, jobModalOpen, activeNpc]);
 
   const handleSelectFaction = useCallback((faction: FactionId) => {
     setSelectedFaction(faction);
@@ -117,12 +143,14 @@ export default function App() {
     setActiveNpc(null);
     setInventoryOpen(false);
     setJobModalOpen(false);
+    setMapOpen(false);
     engineRef.current?.setScreenState('title');
   }, []);
 
   const openJobModal = useCallback(() => {
     setActiveNpc(null);
     setInventoryOpen(false);
+    setMapOpen(false);
     setJobModalOpen(true);
   }, []);
 
@@ -159,18 +187,31 @@ export default function App() {
           onOpenInventory={() => {
             setActiveNpc(null);
             setJobModalOpen(false);
+            setMapOpen(false);
             setInventoryOpen((v) => !v);
           }}
           onOpenJobModal={() => {
             setActiveNpc(null);
             setInventoryOpen(false);
+            setMapOpen(false);
             setJobModalOpen((v) => !v);
+          }}
+          onOpenMap={() => {
+            setActiveNpc(null);
+            setInventoryOpen(false);
+            setJobModalOpen(false);
+            setMapOpen((v) => !v);
           }}
           onPause={() => engineRef.current?.setScreenState('paused')}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onTeleportBase={() => engineRef.current?.teleportToBase()}
           onCycleCamera={() => engineRef.current?.cycleCameraPreset()}
         />
+      )}
+
+      {/* World & Zone Tactical Map Modal ([M]) */}
+      {screenState === 'playing' && mapOpen && hud && (
+        <WorldMapModal hud={hud} onClose={() => setMapOpen(false)} />
       )}
 
       {/* RF Character, Dual-Pane Equipment & 5-Bag Inventory Modal ([I]) */}
@@ -184,14 +225,15 @@ export default function App() {
               message: 'Mesin belum siap.',
             }
           }
+          onEquipArmor={(armorId) =>
+            engineRef.current?.equipArmor(armorId) ?? {
+              ok: false,
+              message: 'Mesin belum siap.',
+            }
+          }
           onEquipAccessory={(id, slot) => engineRef.current?.equipAccessory(id, slot)}
           onUsePotion={(kind) => engineRef.current?.usePotion(kind)}
           onOpenJobModal={openJobModal}
-          onImportGlb={(file) =>
-            engineRef.current?.loadCustomCharacterGlb(file) ??
-            Promise.resolve({ ok: false, message: 'Mesin belum siap.' })
-          }
-          onResetGlb={() => engineRef.current?.resetCustomCharacterModel()}
         />
       )}
 
@@ -248,6 +290,9 @@ export default function App() {
           }
           onBuyWeapon={(weaponId) =>
             engineRef.current?.buyWeapon(weaponId) ?? { ok: false, message: 'Mesin belum siap.' }
+          }
+          onBuyArmor={(armorId) =>
+            engineRef.current?.buyArmor(armorId) ?? { ok: false, message: 'Mesin belum siap.' }
           }
           onSellLoot={() =>
             engineRef.current?.sellLoot() ?? { ok: false, message: 'Mesin belum siap.' }

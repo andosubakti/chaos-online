@@ -5,6 +5,7 @@ import {
   Camera,
   Crosshair,
   Home,
+  Map as MapIcon,
   Pause,
   ScrollText,
   Sparkles,
@@ -20,6 +21,7 @@ import {
   getWeaponById,
   getWeaponTier,
   JOB_SELECT_LEVEL,
+  MAP_CONFIGS,
 } from '../game/rules';
 import type { HudSnapshot } from '../game/types';
 import { FactionCrestSvg, SkillIconSvg } from './FactionIcons';
@@ -36,6 +38,7 @@ interface GameHudProps {
   onToggleAutoAttack: () => void;
   onOpenInventory: () => void;
   onOpenJobModal: () => void;
+  onOpenMap: () => void;
   onPause: () => void;
   onToggleMute: () => void;
   onTeleportBase: () => void;
@@ -60,6 +63,7 @@ export function GameHud({
   onToggleAutoAttack,
   onOpenInventory,
   onOpenJobModal,
+  onOpenMap,
   onPause,
   onToggleMute,
   onTeleportBase,
@@ -465,18 +469,46 @@ export function GameHud({
           }}
         >
           <RadarMinimap
+            currentMap={hud.currentMap}
             playerX={hud.playerX}
             playerZ={hud.playerZ}
             playerYaw={hud.playerYaw}
             playerFaction={hud.faction}
             entities={hud.minimapEntities}
+            onClick={onOpenMap}
           />
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="px-2 py-1 rounded-xs text-[11px] font-display font-semibold text-slate-200 bg-[#0d1322]/90 border border-slate-700/80 whitespace-nowrap">
-            {hud.regionName}
-          </span>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenMap();
+            }}
+            title={`Peta Zona & Dunia [M] · ${hud.currentMapName}`}
+            className="px-2 py-1 rounded-xs text-[11px] font-display font-semibold text-slate-200 bg-[#0d1322]/90 border border-slate-700/80 hover:border-cyan-400 cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: MAP_CONFIGS[hud.currentMap].accentHex }}
+            />
+            {MAP_CONFIGS[hud.currentMap].shortName}
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenMap();
+            }}
+            aria-label="Buka Peta Dunia dan Portal (M)"
+            title="Peta Zona & Dunia [M]"
+            className="w-8 h-8 flex items-center justify-center rounded-xs bg-[#0d1322]/90 border border-cyan-400/70 text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
+          >
+            <MapIcon className="w-4 h-4" />
+          </button>
           <button
             type="button"
             tabIndex={-1}
@@ -544,7 +576,7 @@ export function GameHud({
               onToggleMute();
             }}
             aria-label={hud.isMuted ? 'Aktifkan Suara' : 'Bisukan Suara'}
-            title="Suara [M]"
+            title="Suara [N]"
             className="w-8 h-8 flex items-center justify-center rounded-xs bg-[#0d1322]/90 border border-slate-700/80 text-slate-200 hover:border-cyan-400 cursor-pointer"
           >
             {hud.isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}

@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { soundEngine } from './audio';
+import {
+  animateGlbCharacter,
+  applyGlbArmorVisuals,
+  createGlbCharacterInstance,
+  preloadRaceGlb,
+  type ArmorTierMap,
+  type GlbCharacterHandle,
+} from './glbCharacters';
 import { createMaterialLibrary, type MaterialLibrary } from './materials';
 import {
   type BaseAnimatedParts,
@@ -17,7 +24,9 @@ import {
   createLootCapsuleMesh,
   createMutantRig,
   createPitBossMesh,
+  createPortalGateMesh,
   createPrimeOreVeinMesh,
+  createSciFiSky,
   createTargetReticleMesh,
   createTerrainMesh,
   createWeaponMesh,
@@ -26,9 +35,12 @@ import {
 } from './meshes';
 import {
   advanceQuestProgress,
+  ARMOR_CATALOG,
+  ARMOR_SLOTS,
   attemptArmorUpgrade,
   attemptWeaponUpgrade,
   BASE_POSITIONS,
+  buyArmorFromShop,
   buyMerchantItem,
   buyWeaponFromShop,
   calculateCombatPower,
@@ -43,14 +55,23 @@ import {
   FACTION_CONFIGS,
   gainCharacterXp,
   gainPt,
+  getArmorId,
   getCharacterJobTitle,
+  getEquippedArmorTierMap,
+  getEquippedArmorTotals,
+  getHomeMapForFaction,
   getMilitaryRank,
+  getPortalArrivalPose,
+  getPortalsForMap,
   getRegionAt,
+  getStarterArmorSet,
   getWeaponById,
   getWeaponTier,
   groundHeightAt,
   JOB_PROMOTE_LEVEL,
   JOB_SELECT_LEVEL,
+  MAP_CONFIGS,
+  normalizeEquippedArmor,
   normalizeInventory,
   refinePrimeOre,
   saveProgress,
@@ -65,17 +86,20 @@ import type {
   ClassId,
   CombatLogEntry,
   CoreWarState,
+  EquippedArmorSet,
   FactionId,
   FloatingDamageNumber,
   GameScreenState,
   HudSnapshot,
   InventoryState,
   LockedTargetInfo,
+  MapId,
   MinimapEntity,
   MutantArchetype,
   NearbyInteraction,
   NpcRole,
   PersistedProgress,
+  PortalDef,
   ProjectedLabel,
   PtStats,
   PtType,
@@ -92,6 +116,7 @@ interface NpcEntity {
   x: number;
   z: number;
   rig: CharacterRig;
+  glb?: GlbCharacterHandle;
 }
 
 interface OreVeinEntity {
@@ -144,6 +169,7 @@ interface SoldierEntity {
   walkPhase: number;
   laneOffset: number;
   rig: CharacterRig;
+  glb?: GlbCharacterHandle;
 }
 
 interface ProjectileEntity {
@@ -276,9 +302,21 @@ export class AetherisEngine {
   private camera: THREE.PerspectiveCamera;
   private mats: MaterialLibrary;
   private dirLight: THREE.DirectionalLight;
-  private animatedBaseParts: BaseAnimatedParts;
-  private altarBeaconMat: THREE.MeshStandardMaterial;
-  private altarRing: THREE.Mesh;
+  private skyGroup: THREE.Group;
+  private worldGroup = new THREE.Group();
+  private currentMap: MapId = 'crag_mine';
+  private mapLoadToken = 0;
+  private portalCooldown = 0;
+  private portalVisuals: Array<{
+    def: PortalDef;
+    root: THREE.Group;
+    vortexRing: THREE.Mesh;
+    innerDisc: THREE.Mesh;
+    beaconBeam: THREE.Mesh;
+  }> = [];
+  private animatedBaseParts: BaseAnimatedParts = { turrets: [], gears: [], floatingCrystals: [] };
+  private altarBeaconMat!: THREE.MeshStandardMaterial;
+  private altarRing!: THREE.Mesh;
 
   // Dynamic PointLight budget (<= 6 active)
   private weaponPointLight: THREE.PointLight;
@@ -301,7 +339,7 @@ export class AetherisEngine {
   private guardianVisual: { root: THREE.Group; ring: THREE.Mesh; shards: THREE.Group };
   private buffAuraRing: THREE.Mesh;
 
-  // World entities
+  // World entities (rebuilt per active map)
   private npcs: NpcEntity[] = [];
   private oreVeins: OreVeinEntity[] = [];
   private mutants: MutantEntity[] = [];
@@ -390,6 +428,7 @@ export class AetherisEngine {
   private coreDamageCptBucket = 0;
   private inventory: InventoryState = createDefaultInventory('iron');
   private equippedWeaponId: string = FACTION_CONFIGS.iron.starterWeaponId;
+  private equippedArmor: EquippedArmorSet = getStarterArmorSet('iron', 1);
   private weaponLevel = 0;
   private armorLevel = 0;
   private equippedRing: AccessoryItem | null = null;
@@ -397,11 +436,9 @@ export class AetherisEngine {
   private kills = 0;
   private oreMined = 0;
 
-  // Optional custom .GLB character model (e.g. Quaternius pack)
-  private customGlbGroup: THREE.Group | null = null;
-  private customGlbMixer: THREE.AnimationMixer | null = null;
-  private customGlbActions: { idle?: THREE.AnimationAction; run?: THREE.AnimationAction } = {};
-  private customGlbActiveAnim: 'idle' | 'run' = 'idle';
+  // Race-specific Quaternius .GLB rigged character handle
+  private playerGlb: GlbCharacterHandle | null = null;
+  private playerGlbRequestId = 0;
 
   // Faction asymmetric mechanics
   private siegeMode = false;
@@ -507,17 +544,11 @@ export class AetherisEngine {
     // Shared procedural PBR materials
     this.mats = createMaterialLibrary(this.renderer);
 
-    // Build terrain, bases, environment instances
-    const terrain = createTerrainMesh(this.mats);
-    this.scene.add(terrain);
+    // Persistent sci-fi twilight sky dome + disposable per-map world container
+    this.skyGroup = createSciFiSky(this.scene);
+    this.scene.add(this.worldGroup);
 
-    const landmarks = createWorldLandmarks(this.scene, this.mats);
-    this.animatedBaseParts = landmarks.animated;
-    this.altarBeaconMat = landmarks.altarBeaconMat;
-    this.altarRing = landmarks.altarRing;
-    createEnvironmentInstances(this.scene, this.mats);
-
-    // Build 3 Control Cores in Crag Basin + Core Lights
+    // Build 3 Control Cores in Crag Basin + Core Lights (shown only on crag_mine)
     this.coreVisuals = {
       iron: createControlCoreMesh('iron', this.mats),
       terra: createControlCoreMesh('terra', this.mats),
@@ -530,7 +561,7 @@ export class AetherisEngine {
     };
     (['iron', 'terra', 'astral'] as FactionId[]).forEach((f) => {
       const pos = CORE_POSITIONS[f];
-      const y = groundHeightAt(pos.x, pos.z);
+      const y = groundHeightAt(pos.x, pos.z, 'crag_mine');
       this.coreVisuals[f].group.position.set(pos.x, y, pos.z);
       this.scene.add(this.coreVisuals[f].group);
 
@@ -538,7 +569,7 @@ export class AetherisEngine {
       this.scene.add(this.coreLights[f]);
     });
 
-    // Core Orb mesh (dropped when a Control Core breaks)
+    // Core Orb mesh (dropped when a Control Core breaks inside Crag Basin)
     this.coreOrbMesh = new THREE.Group();
     const orbCore = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.9, 1),
@@ -566,7 +597,7 @@ export class AetherisEngine {
 
     // Dynamic Ore Vein & FX PointLights
     this.oreLight = new THREE.PointLight(0x22d3ee, 4.0, 18, 1.8);
-    this.oreLight.position.set(8, groundHeightAt(8, 6) + 2, 6);
+    this.oreLight.position.set(14, groundHeightAt(14, 12, 'crag_mine') + 2, 12);
     this.scene.add(this.oreLight);
 
     this.fxLight = new THREE.PointLight(0xe879f9, 0, 16, 1.8);
@@ -576,80 +607,17 @@ export class AetherisEngine {
     this.weaponPointLight = new THREE.PointLight(0xfbbf24, 0, 13, 1.8);
     this.scene.add(this.weaponPointLight);
 
-    // Spawn Mineable Prime Ore veins in Crag Basin
-    this.spawnOreVeins();
-
-    // Spawn 9 Base NPCs (3 per faction base)
-    this.spawnBaseNpcs();
-
-    // Spawn 12 Roaming Cartella Mutants in Mid-Ring Wilds
-    this.spawnMutants();
-
-    // Spawn RF-Inspired Penjaga Aetherstone (Holystone Keeper) above Crag Basin Altar
+    // Penjaga Aetherstone (Holystone Keeper) above Crag Basin Altar (visible on crag_mine)
     this.keeperVisual = createAetherstoneKeeperMesh(this.mats);
-    this.keeperVisual.root.position.set(0, groundHeightAt(0, 0) + 6.4, 0);
+    this.keeperVisual.root.position.set(0, groundHeightAt(0, 0, 'crag_mine') + 6.4, 0);
     this.scene.add(this.keeperVisual.root);
-
-    // Spawn RF-Inspired World Pit Bosses: Belpheron (North Valley) & Kalliana (South-West Valley)
-    const belMesh = createPitBossMesh(this.mats);
-    belMesh.root.position.set(0, groundHeightAt(0, -46), -46);
-    this.scene.add(belMesh.root);
-
-    const kalMesh = createKallianaBossMesh(this.mats);
-    kalMesh.root.position.set(-36, groundHeightAt(-36, 32), 32);
-    this.scene.add(kalMesh.root);
-
-    this.pitBosses = [
-      {
-        id: 'belpheron',
-        name: 'PIT BOSS: BELPHERON',
-        title: 'Penjaga Kapsul Talik',
-        accentHex: '#f43f5e',
-        colorNum: 0xf43f5e,
-        x: 0,
-        z: -46,
-        homeX: 0,
-        homeZ: -46,
-        yaw: 0,
-        hp: 950,
-        maxHp: 950,
-        alive: true,
-        respawnTimer: 0,
-        attackCd: 1.5,
-        slamCd: 4.5,
-        hitFlashTimer: 0,
-        walkPhase: 0,
-        mesh: belMesh,
-      },
-      {
-        id: 'kalliana',
-        name: 'PIT BOSS: KALLIANA',
-        title: 'Ratu Aether Lembah Barat',
-        accentHex: '#c084fc',
-        colorNum: 0xa855f7,
-        x: -36,
-        z: 32,
-        homeX: -36,
-        homeZ: 32,
-        yaw: 0.8,
-        hp: 820,
-        maxHp: 820,
-        alive: true,
-        respawnTimer: 0,
-        attackCd: 1.2,
-        slamCd: 4.0,
-        hitFlashTimer: 0,
-        walkPhase: 0,
-        mesh: kalMesh,
-      },
-    ];
 
     // Ground Target Lock-On Reticle
     this.targetReticle = createTargetReticleMesh();
     this.scene.add(this.targetReticle.root);
 
-    // Spawn 12 Autonomous Faction Soldiers (4 per faction)
-    this.spawnSoldiers();
+    // Load Crag Basin initially so the title screen orbits the central mining crater
+    this.loadMap('crag_mine', undefined, true);
 
     // Build Player rig (default iron, rebuilt on faction select), Battle Mech, Guardian, Buff Ring
     this.battleMechRig = createBattleMechRig(this.mats);
@@ -674,7 +642,7 @@ export class AetherisEngine {
     this.buffAuraRing.visible = false;
     this.scene.add(this.buffAuraRing);
 
-    this.buildPlayerMesh('iron');
+    this.buildPlayerMesh('iron', false);
 
     // Initialize Projectile Pool (48)
     const projGeo = new THREE.SphereGeometry(0.32, 8, 6);
@@ -745,100 +713,298 @@ export class AetherisEngine {
     this.scheduleNextFrame();
   }
 
-  private buildPlayerMesh(faction: FactionId): void {
+  private buildPlayerMesh(faction: FactionId, loadGlb = true): void {
     if (this.playerRig) {
       this.scene.remove(this.playerRig.root);
     }
+    this.playerGlb = null;
     this.playerRig = createCharacterRig(faction, this.mats, { isPlayer: true, scale: 1.08 });
-    if (this.customGlbGroup) {
-      this.playerRig.bodyGroup.visible = false;
-      this.playerRig.root.add(this.customGlbGroup);
-    }
     this.scene.add(this.playerRig.root);
     this.applyEquippedWeaponMesh();
     this.applyWeaponGlow();
+
+    if (!loadGlb) return;
+
+    const reqId = ++this.playerGlbRequestId;
+    const targetRig = this.playerRig;
+    const armorTiers = getEquippedArmorTierMap(this.equippedArmor, faction);
+    void createGlbCharacterInstance(faction, {
+      variant: 'primary',
+      scaleMultiplier: 1.04,
+      isPlayer: true,
+      armorTiers,
+    })
+      .then((handle) => {
+        if (this.disposed || reqId !== this.playerGlbRequestId || this.playerRig !== targetRig) {
+          return;
+        }
+        this.playerGlb = handle;
+        targetRig.bodyGroup.visible = false;
+        targetRig.root.add(handle.group);
+
+        // Preserve Iron Dominion's deployable Siege Shoulder Cannon on the GLB character's back
+        if (faction === 'iron' && targetRig.siegeCannonGroup) {
+          targetRig.siegeCannonGroup.position.set(0.34, 0.32, 0.04);
+          handle.backAnchor.add(targetRig.siegeCannonGroup);
+        }
+
+        this.applyEquippedWeaponMesh();
+        this.applyWeaponGlow();
+
+        // After player's race GLB is live, stream NPCs & soldiers prioritizing this faction first
+        void this.upgradeWorldCharactersToGlb(faction, this.mapLoadToken);
+      })
+      .catch(() => {
+        // Fallback smoothly keeps the procedural rig visible
+      });
+  }
+
+  private groundY(x: number, z: number): number {
+    return groundHeightAt(x, z, this.currentMap);
+  }
+
+  private clearWorldGroup(): void {
+    while (this.worldGroup.children.length > 0) {
+      this.worldGroup.remove(this.worldGroup.children[0]);
+    }
+    this.npcs = [];
+    this.oreVeins = [];
+    this.mutants = [];
+    this.soldiers = [];
+    this.pitBosses = [];
+    this.lootDrops = [];
+    this.portalVisuals = [];
+    this.damagePops = [];
+    this.lockedTargetId = null;
+    this.autoAttack = false;
+    this.miningTargetVein = null;
+    this.miningTimer = 0;
+    this.nearby = null;
+    if (this.targetReticle) {
+      this.targetReticle.root.visible = false;
+    }
+    for (const p of this.projectiles) {
+      p.active = false;
+      p.mesh.visible = false;
+    }
+  }
+
+  private loadMap(mapId: MapId, arrivalFrom?: MapId, skipPlayerSnap = false): void {
+    const token = ++this.mapLoadToken;
+    this.clearWorldGroup();
+    this.currentMap = mapId;
+    const mapCfg = MAP_CONFIGS[mapId];
+    const isCrag = mapId === 'crag_mine';
+
+    // Update sky/fog mood per zone biome
+    this.scene.background = new THREE.Color(mapCfg.bgHex);
+    this.scene.fog = new THREE.FogExp2(mapCfg.fogHex, mapCfg.fogDensity);
+
+    // If player leaves Crag Basin while carrying Core Orb, drop it safely in Crag Basin
+    if (!isCrag && this.coreWar.orbActive && this.coreWar.orbCarrierId === 'player') {
+      this.coreWar.orbCarrierId = null;
+      this.coreWar.orbCarrierFaction = null;
+      this.coreWar.orbX = 0;
+      this.coreWar.orbZ = 14;
+      this.addLog('Core Orb terjatuh kembali di Crag Basin saat kamu meninggalkan zona.', 'war');
+    }
+
+    // Build terrain, map-specific landmarks, instanced flora/rocks, and 3 edge portal gates
+    const terrain = createTerrainMesh(this.mats, mapId);
+    this.worldGroup.add(terrain);
+
+    const landmarks = createWorldLandmarks(this.worldGroup, this.mats, mapId);
+    this.animatedBaseParts = landmarks.animated;
+    this.altarBeaconMat = landmarks.altarBeaconMat;
+    this.altarRing = landmarks.altarRing;
+    createEnvironmentInstances(this.worldGroup, this.mats, mapId);
+
+    for (const portal of getPortalsForMap(mapId)) {
+      const gate = createPortalGateMesh(portal, this.mats, mapId);
+      this.worldGroup.add(gate.root);
+      this.portalVisuals.push({
+        def: portal,
+        root: gate.root,
+        vortexRing: gate.vortexRing,
+        innerDisc: gate.innerDisc,
+        beaconBeam: gate.beaconBeam,
+      });
+    }
+
+    // Toggle Crag Basin-only Control Cores, Keeper, and Ore light
+    (['iron', 'terra', 'astral'] as FactionId[]).forEach((f) => {
+      this.coreVisuals[f].group.visible = isCrag;
+      this.coreLights[f].visible = isCrag;
+    });
+    this.keeperVisual.root.visible = isCrag;
+    this.oreLight.visible = isCrag;
+    if (!isCrag) {
+      this.coreOrbMesh.visible = false;
+    }
+
+    // Spawn zone-specific entities into this.worldGroup
+    if (isCrag) {
+      this.spawnOreVeins();
+    }
+    this.spawnBaseNpcs(mapId);
+    this.spawnMutants(mapId);
+    this.spawnSoldiers(mapId);
+    this.spawnPitBosses(mapId);
+
+    if (!skipPlayerSnap) {
+      const pose = arrivalFrom
+        ? getPortalArrivalPose(mapId, arrivalFrom)
+        : mapCfg.defaultSpawn;
+      this.px = pose.x;
+      this.pz = pose.z;
+      this.pyaw = pose.yaw;
+      this.camYaw = pose.yaw + Math.PI;
+      this.siegeMode = false;
+      this.portalCooldown = arrivalFrom ? 2.6 : 1.2;
+
+      const py = this.groundY(this.px, this.pz);
+      if (this.playerRig) {
+        this.playerRig.root.position.set(this.px, py, this.pz);
+        this.playerRig.root.rotation.y = this.pyaw;
+      }
+      const lookY = py + 1.8;
+      const initCamX = this.px + Math.sin(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
+      const initCamZ = this.pz + Math.cos(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
+      const initCamY = Math.max(
+        lookY + Math.sin(this.camPitch) * this.camDistance,
+        this.groundY(initCamX, initCamZ) + 1.15,
+      );
+      this.camCurrentLook.set(this.px, lookY, this.pz);
+      this.camCurrentPos.set(initCamX, initCamY, initCamZ);
+
+      if (arrivalFrom) {
+        this.spawnShockwave(this.px, py + 0.35, this.pz, new THREE.Color(mapCfg.accentHex).getHex(), 7.5, 0.55);
+        this.spawnParticleBurst(this.px, py + 1.6, this.pz, new THREE.Color(mapCfg.accentHex).getHex(), 26, 6.5);
+        this.triggerWarBanner(mapCfg.shortName.toUpperCase(), mapCfg.subtitle, mapCfg.accentHex, 4.4);
+      }
+    }
+
+    if (this.screenState === 'playing') {
+      void this.upgradeWorldCharactersToGlb(this.playerFaction, token);
+    }
+  }
+
+  public enterPortal(portalId: string): void {
+    if (this.screenState !== 'playing') return;
+    const portal = getPortalsForMap(this.currentMap).find((p) => p.id === portalId);
+    if (!portal) return;
+
+    const fromMap = this.currentMap;
+    soundEngine.playWarHorn();
+    this.loadMap(portal.targetMap, fromMap, false);
+    this.addLog(`Berpindah melalui portal ke ${MAP_CONFIGS[portal.targetMap].name}.`, 'info');
+    this.persistNow();
+    this.emitHudSnapshot();
+  }
+
+  private async upgradeWorldCharactersToGlb(priorityFaction: FactionId, loadToken = this.mapLoadToken): Promise<void> {
+    const order: FactionId[] = [
+      priorityFaction,
+      ...(['iron', 'terra', 'astral'] as FactionId[]).filter((f) => f !== priorityFaction),
+    ];
+
+    // Max-tier Archon Legendary armor (Lv.5) for all Base NPCs & Elite Squad Leaders!
+    const maxArchonTiers: ArmorTierMap = { helm: 3, upper: 3, lower: 3, gloves: 3, boots: 3 };
+    const veteranSoldierTiers: ArmorTierMap = { helm: 2, upper: 2, lower: 2, gloves: 2, boots: 2 };
+
+    for (const faction of order) {
+      if (this.disposed || loadToken !== this.mapLoadToken) return;
+      try {
+        await preloadRaceGlb(faction, 'primary');
+      } catch {
+        continue;
+      }
+      if (this.disposed || loadToken !== this.mapLoadToken) return;
+
+      // Upgrade Base NPCs of this faction — ALL wear Max-Tier Archon Legendary Armor!
+      for (const npc of this.npcs) {
+        if (npc.faction !== faction || npc.glb) continue;
+        const variant: 'primary' | 'alt' =
+          npc.role === 'commander' || npc.role === 'blacksmith' ? 'primary' : 'alt';
+        try {
+          const handle = await createGlbCharacterInstance(faction, {
+            variant,
+            scaleMultiplier: 1.05,
+            armorTiers: maxArchonTiers,
+          });
+          if (this.disposed || loadToken !== this.mapLoadToken || npc.glb) continue;
+          const ind = npc.rig.bodyGroup.getObjectByName('npc_indicator');
+          if (ind) npc.rig.root.add(ind);
+          npc.rig.bodyGroup.visible = false;
+          npc.rig.root.add(handle.group);
+          if (npc.role === 'commander' || npc.role === 'blacksmith') {
+            const wType =
+              faction === 'iron' ? 'axe' : faction === 'terra' ? 'sword' : 'staff';
+            handle.weaponAnchor.add(createWeaponMesh(wType, this.mats, npc.rig.weaponGlowMat));
+          }
+          npc.glb = handle;
+        } catch {
+          // Keep procedural fallback for this NPC
+        }
+      }
+
+      // Upgrade Soldiers of this faction (Elite Captains wear Tier 3 Archon, Veterans wear Tier 2 Intense)
+      let sIdx = 0;
+      for (const s of this.soldiers) {
+        if (s.faction !== faction) continue;
+        const idx = sIdx++;
+        if (s.glb) continue;
+        const variant: 'primary' | 'alt' = idx % 2 === 0 ? 'primary' : 'alt';
+        try {
+          const handle = await createGlbCharacterInstance(faction, {
+            variant,
+            scaleMultiplier: idx % 2 === 0 ? 0.98 : 0.94,
+            armorTiers: idx % 2 === 0 ? maxArchonTiers : veteranSoldierTiers,
+          });
+          if (this.disposed || loadToken !== this.mapLoadToken || s.glb) continue;
+          s.rig.bodyGroup.visible = false;
+          s.rig.root.add(handle.group);
+          const wType =
+            faction === 'iron'
+              ? idx % 2 === 0
+                ? 'launcher'
+                : 'gun'
+              : faction === 'terra'
+                ? idx % 2 === 0
+                  ? 'gun'
+                  : 'sword'
+                : idx % 2 === 0
+                  ? 'staff'
+                  : 'bow';
+          handle.weaponAnchor.add(createWeaponMesh(wType, this.mats, s.rig.weaponGlowMat));
+          s.glb = handle;
+        } catch {
+          // Keep procedural fallback for this soldier
+        }
+      }
+    }
   }
 
   private applyEquippedWeaponMesh(): void {
-    if (!this.playerRig?.weaponMount) return;
-    while (this.playerRig.weaponMount.children.length > 0) {
-      this.playerRig.weaponMount.remove(this.playerRig.weaponMount.children[0]);
+    if (!this.playerRig) return;
+    const mount = this.playerGlb ? this.playerGlb.weaponAnchor : this.playerRig.weaponMount;
+    if (!mount) return;
+
+    // Clear both anchors so there is never a duplicate weapon
+    if (this.playerRig.weaponMount) {
+      while (this.playerRig.weaponMount.children.length > 0) {
+        this.playerRig.weaponMount.remove(this.playerRig.weaponMount.children[0]);
+      }
     }
+    if (this.playerGlb) {
+      while (this.playerGlb.weaponAnchor.children.length > 0) {
+        this.playerGlb.weaponAnchor.remove(this.playerGlb.weaponAnchor.children[0]);
+      }
+    }
+
     const weapon = getWeaponById(this.equippedWeaponId, this.playerFaction);
     const mesh = createWeaponMesh(weapon.type, this.mats, this.playerRig.weaponGlowMat);
-    this.playerRig.weaponMount.add(mesh);
-  }
-
-  public async loadCustomCharacterGlb(file: File): Promise<{ ok: boolean; message: string }> {
-    const url = URL.createObjectURL(file);
-    try {
-      const loader = new GLTFLoader();
-      const gltf = await loader.loadAsync(url);
-      if (this.customGlbGroup && this.playerRig) {
-        this.playerRig.root.remove(this.customGlbGroup);
-      }
-      const root = new THREE.Group();
-      const model = gltf.scene;
-      // Auto-normalize height to ~2.35 world units and seat cleanly on ground (y = 0)
-      const box = new THREE.Box3().setFromObject(model);
-      const size = new THREE.Vector3();
-      box.getSize(size);
-      const maxH = Math.max(0.01, size.y);
-      const scale = 2.35 / maxH;
-      model.scale.setScalar(scale);
-      const scaledBox = new THREE.Box3().setFromObject(model);
-      model.position.y -= scaledBox.min.y;
-      model.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          obj.castShadow = true;
-          obj.receiveShadow = true;
-        }
-      });
-      root.add(model);
-      this.customGlbGroup = root;
-      this.customGlbMixer = null;
-      this.customGlbActions = {};
-      if (gltf.animations && gltf.animations.length > 0) {
-        const mixer = new THREE.AnimationMixer(model);
-        const idleClip =
-          gltf.animations.find((a) => /idle/i.test(a.name)) ?? gltf.animations[0];
-        const runClip =
-          gltf.animations.find((a) => /run|walk/i.test(a.name)) ??
-          gltf.animations[1] ??
-          idleClip;
-        this.customGlbActions.idle = mixer.clipAction(idleClip);
-        this.customGlbActions.run = mixer.clipAction(runClip);
-        this.customGlbActions.idle.play();
-        this.customGlbActiveAnim = 'idle';
-        this.customGlbMixer = mixer;
-      }
-      if (this.playerRig) {
-        this.playerRig.bodyGroup.visible = false;
-        this.playerRig.root.add(root);
-      }
-      this.addLog(`Model karakter 3D "${file.name}" berhasil dimuat!`, 'reward');
-      this.emitHudSnapshot();
-      return { ok: true, message: `Model "${file.name}" berhasil dipasang pada karakter!` };
-    } catch {
-      return {
-        ok: false,
-        message: 'Gagal memuat file .glb/.gltf. Pastikan file dari Quaternius berformat .glb valid.',
-      };
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  }
-
-  public resetCustomCharacterModel(): void {
-    if (this.customGlbGroup && this.playerRig) {
-      this.playerRig.root.remove(this.customGlbGroup);
-      this.playerRig.bodyGroup.visible = true;
-    }
-    this.customGlbGroup = null;
-    this.customGlbMixer = null;
-    this.customGlbActions = {};
-    this.addLog('Model karakter dikembalikan ke zirah standar Planet Aetheris.', 'info');
-    this.emitHudSnapshot();
+    mount.add(mesh);
   }
 
   private applyWeaponGlow(): void {
@@ -860,19 +1026,24 @@ export class AetherisEngine {
 
   private spawnOreVeins(): void {
     const veinPositions = [
-      { x: -8, z: 6 },
-      { x: 9, z: 6 },
-      { x: 0, z: -13 },
-      { x: -17, z: 4 },
-      { x: 17, z: 4 },
-      { x: -6, z: -20 },
-      { x: 7, z: -20 },
+      { x: -12, z: 8 },
+      { x: 13, z: 8 },
+      { x: 0, z: -17 },
+      { x: -24, z: 4 },
+      { x: 24, z: 4 },
+      { x: -12, z: -28 },
+      { x: 12, z: -28 },
+      { x: -20, z: 22 },
+      { x: 20, z: 22 },
+      { x: -38, z: 8 },
+      { x: 38, z: 8 },
+      { x: 0, z: -38 },
     ];
     veinPositions.forEach((pos, idx) => {
       const visual = createPrimeOreVeinMesh(this.mats);
-      const y = groundHeightAt(pos.x, pos.z);
+      const y = this.groundY(pos.x, pos.z);
       visual.group.position.set(pos.x, y, pos.z);
-      this.scene.add(visual.group);
+      this.worldGroup.add(visual.group);
       this.oreVeins.push({
         id: `ore_${idx}`,
         x: pos.x,
@@ -885,68 +1056,101 @@ export class AetherisEngine {
     });
   }
 
-  private spawnBaseNpcs(): void {
+  private spawnBaseNpcs(mapId: MapId): void {
+    const mapCfg = MAP_CONFIGS[mapId];
+    if (!mapCfg.ownerFaction || !mapCfg.hqPos) return;
+
+    const faction = mapCfg.ownerFaction;
+    const base = mapCfg.hqPos;
     const roles: Array<{ role: NpcRole; name: string; title: string; dx: number; dz: number }> = [
-      { role: 'commander', name: 'Komandan Bangsa', title: 'Misi, Promosi & Kronik', dx: -4.2, dz: 3.6 },
-      { role: 'refiner', name: 'Ahli Tambang', title: 'Pemurni Ore → Talik', dx: 0.4, dz: 5.2 },
-      { role: 'blacksmith', name: 'Pandai Besi', title: 'Tempa Senjata & Zirah', dx: 4.5, dz: 3.2 },
-      { role: 'merchant', name: 'Pedagang Logistik', title: 'Ramuan & Rampasan', dx: -4.8, dz: -1.1 },
+      { role: 'commander', name: 'Komandan Bangsa', title: 'Misi, Promosi & Kronik', dx: -6.8, dz: -12.6 },
+      { role: 'refiner', name: 'Ahli Tambang', title: 'Pemurni Ore → Talik', dx: -3.2, dz: -15.4 },
+      { role: 'blacksmith', name: 'Pandai Besi', title: 'Tempa Senjata & Zirah', dx: 3.2, dz: -15.4 },
+      { role: 'merchant', name: 'Pedagang Logistik', title: 'Ramuan & Rampasan', dx: 6.8, dz: -12.6 },
     ];
 
-    (['iron', 'terra', 'astral'] as FactionId[]).forEach((faction) => {
-      const base = BASE_POSITIONS[faction];
-      roles.forEach((r) => {
-        const x = base.x + r.dx;
-        const z = base.z + (faction === 'astral' ? -r.dz : r.dz);
-        const rig = createCharacterRig(faction, this.mats, { scale: 1.06, npcRole: r.role });
-        rig.root.position.set(x, groundHeightAt(x, z), z);
-        // Face center of Crag Basin
-        rig.root.rotation.y = Math.atan2(-x, -z);
-        this.scene.add(rig.root);
-        this.npcs.push({
-          id: `${faction}_${r.role}`,
-          faction,
-          role: r.role,
-          name: r.name,
-          title: r.title,
-          x,
-          z,
-          rig,
-        });
+    roles.forEach((r) => {
+      const x = base.x + r.dx;
+      const z = base.z + r.dz;
+      const rig = createCharacterRig(faction, this.mats, { scale: 1.06, npcRole: r.role });
+      rig.root.position.set(x, this.groundY(x, z), z);
+      // Face South toward player spawn on the HQ deck
+      rig.root.rotation.y = Math.atan2(base.x - x, base.z - 6 - z);
+      this.worldGroup.add(rig.root);
+      this.npcs.push({
+        id: `${faction}_${r.role}`,
+        faction,
+        role: r.role,
+        name: r.name,
+        title: r.title,
+        x,
+        z,
+        rig,
       });
     });
   }
 
-  private spawnMutants(): void {
-    const specs: Array<{ x: number; z: number; archetype: MutantArchetype }> = [
-      { x: -38, z: -12, archetype: 'stalker' },
-      { x: -42, z: 12, archetype: 'spitter' },
-      { x: -26, z: 26, archetype: 'brute' },
-      { x: -16, z: 36, archetype: 'stalker' },
-      { x: 24, z: 32, archetype: 'spitter' },
-      { x: 38, z: 14, archetype: 'stalker' },
-      { x: 42, z: -10, archetype: 'brute' },
-      { x: 18, z: -38, archetype: 'spitter' },
-      { x: -16, z: -38, archetype: 'stalker' },
-      { x: 0, z: -42, archetype: 'brute' },
-      { x: -33, z: -26, archetype: 'stalker' },
-      { x: 33, z: -26, archetype: 'spitter' },
+  private spawnMutants(mapId: MapId): void {
+    const hqSpecs: Array<{ x: number; z: number; archetype: MutantArchetype }> = [
+      { x: -34, z: -12, archetype: 'stalker' },
+      { x: 34, z: -12, archetype: 'spitter' },
+      { x: -24, z: -38, archetype: 'stalker' },
+      { x: 24, z: -38, archetype: 'brute' },
+      { x: -56, z: -30, archetype: 'spitter' },
+      { x: 56, z: -30, archetype: 'stalker' },
+      { x: -78, z: 12, archetype: 'brute' },
+      { x: 78, z: 12, archetype: 'spitter' },
+      { x: -52, z: -76, archetype: 'stalker' },
+      { x: 52, z: -76, archetype: 'brute' },
+      { x: -16, z: -84, archetype: 'spitter' },
+      { x: 18, z: -84, archetype: 'stalker' },
+      { x: -86, z: -48, archetype: 'brute' },
+      { x: 86, z: -48, archetype: 'spitter' },
+      { x: -64, z: 54, archetype: 'stalker' },
+      { x: 64, z: 54, archetype: 'brute' },
     ];
 
+    const cragSpecs: Array<{ x: number; z: number; archetype: MutantArchetype }> = [
+      { x: -66, z: -10, archetype: 'stalker' },
+      { x: -72, z: 24, archetype: 'spitter' },
+      { x: -46, z: 58, archetype: 'brute' },
+      { x: -24, z: 82, archetype: 'stalker' },
+      { x: 38, z: 68, archetype: 'spitter' },
+      { x: 72, z: 28, archetype: 'stalker' },
+      { x: 76, z: -14, archetype: 'brute' },
+      { x: 36, z: -78, archetype: 'spitter' },
+      { x: -36, z: -78, archetype: 'stalker' },
+      { x: 0, z: -94, archetype: 'brute' },
+      { x: -84, z: -42, archetype: 'stalker' },
+      { x: 84, z: -42, archetype: 'spitter' },
+      { x: -56, z: 86, archetype: 'brute' },
+      { x: 56, z: 86, archetype: 'stalker' },
+    ];
+
+    const specs = mapId === 'crag_mine' ? cragSpecs : hqSpecs;
+    const prefix =
+      mapId === 'iron_hq'
+        ? 'Basalt'
+        : mapId === 'terra_hq'
+          ? 'Ngarai'
+          : mapId === 'astral_hq'
+            ? 'Aether'
+            : 'Cartella';
     const names: Record<MutantArchetype, string> = {
-      stalker: 'Cartella Stalker',
-      spitter: 'Cartella Spitter',
-      brute: 'Cartella Brute',
+      stalker: `${prefix} Stalker`,
+      spitter: `${prefix} Spitter`,
+      brute: `${prefix} Brute`,
     };
 
     specs.forEach((s, idx) => {
       const rig = createMutantRig(s.archetype, this.mats);
-      const y = groundHeightAt(s.x, s.z);
+      const y = this.groundY(s.x, s.z);
       rig.root.position.set(s.x, y, s.z);
-      this.scene.add(rig.root);
+      this.worldGroup.add(rig.root);
 
-      const maxHp = s.archetype === 'brute' ? 210 : s.archetype === 'spitter' ? 115 : 130;
-      const attack = s.archetype === 'brute' ? 28 : s.archetype === 'spitter' ? 18 : 16;
+      const scaleBoost = mapId === 'crag_mine' ? 1.15 : 1.0;
+      const maxHp = Math.round((s.archetype === 'brute' ? 210 : s.archetype === 'spitter' ? 115 : 130) * scaleBoost);
+      const attack = Math.round((s.archetype === 'brute' ? 28 : s.archetype === 'spitter' ? 18 : 16) * scaleBoost);
       const speed = s.archetype === 'stalker' ? 6.8 : s.archetype === 'spitter' ? 5.2 : 4.4;
 
       this.mutants.push({
@@ -975,43 +1179,185 @@ export class AetherisEngine {
     });
   }
 
-  private spawnSoldiers(): void {
-    (['iron', 'terra', 'astral'] as FactionId[]).forEach((faction) => {
-      const base = BASE_POSITIONS[faction];
-      for (let i = 0; i < 4; i++) {
-        const rig = createCharacterRig(faction, this.mats, { scale: 0.96 });
-        const laneOffset = (i - 1.5) * 3.4;
-        const startT = 0.28 + i * 0.14;
-        const sx = base.x * (1 - startT) + laneOffset * 0.6;
-        const sz = base.z * (1 - startT) + laneOffset * 0.6;
-        rig.root.position.set(sx, groundHeightAt(sx, sz), sz);
-        this.scene.add(rig.root);
+  private spawnSoldiers(mapId: MapId): void {
+    const mapCfg = MAP_CONFIGS[mapId];
+    if (mapId === 'crag_mine') {
+      const outposts: Record<FactionId, { x: number; z: number }> = {
+        iron: { x: -64, z: -44 },
+        terra: { x: 64, z: -44 },
+        astral: { x: 0, z: 74 },
+      };
+      (['iron', 'terra', 'astral'] as FactionId[]).forEach((faction) => {
+        const outpost = outposts[faction];
+        for (let i = 0; i < 4; i++) {
+          const rig = createCharacterRig(faction, this.mats, { scale: 0.96 });
+          const laneOffset = (i - 1.5) * 4.2;
+          const startT = 0.22 + i * 0.14;
+          const sx = outpost.x * (1 - startT) + laneOffset * 0.65;
+          const sz = outpost.z * (1 - startT) + laneOffset * 0.65;
+          rig.root.position.set(sx, this.groundY(sx, sz), sz);
+          this.worldGroup.add(rig.root);
 
-        const maxHp = faction === 'iron' ? 200 : faction === 'terra' ? 175 : 155;
-        this.soldiers.push({
-          id: `soldier_${faction}_${i}`,
-          faction,
-          x: sx,
-          z: sz,
-          yaw: Math.atan2(-sx, -sz),
-          hp: maxHp,
-          maxHp,
-          alive: true,
-          koTimer: 0,
-          respawnTimer: 0,
-          attackCd: Math.random() * 1.2,
-          hitFlashTimer: 0,
-          walkPhase: Math.random() * 6,
-          laneOffset,
-          rig,
-        });
-      }
+          const maxHp = faction === 'iron' ? 200 : faction === 'terra' ? 175 : 155;
+          this.soldiers.push({
+            id: `soldier_${faction}_${i}`,
+            faction,
+            x: sx,
+            z: sz,
+            yaw: Math.atan2(-sx, -sz),
+            hp: maxHp,
+            maxHp,
+            alive: true,
+            koTimer: 0,
+            respawnTimer: 0,
+            attackCd: Math.random() * 1.2,
+            hitFlashTimer: 0,
+            walkPhase: Math.random() * 6,
+            laneOffset,
+            rig,
+          });
+        }
+      });
+      return;
+    }
+
+    // HQ maps: 4 Patrol Guards defending the outer road perimeter of the faction's home sector
+    if (!mapCfg.ownerFaction || !mapCfg.hqPos) return;
+    const faction = mapCfg.ownerFaction;
+    const patrolSpots = [
+      { x: -16, z: 8 },
+      { x: 16, z: 8 },
+      { x: -24, z: -18 },
+      { x: 24, z: -18 },
+    ];
+    patrolSpots.forEach((pt, i) => {
+      const rig = createCharacterRig(faction, this.mats, { scale: 0.96 });
+      rig.root.position.set(pt.x, this.groundY(pt.x, pt.z), pt.z);
+      this.worldGroup.add(rig.root);
+      const maxHp = faction === 'iron' ? 210 : faction === 'terra' ? 185 : 165;
+      this.soldiers.push({
+        id: `guard_${faction}_${i}`,
+        faction,
+        x: pt.x,
+        z: pt.z,
+        yaw: Math.PI,
+        hp: maxHp,
+        maxHp,
+        alive: true,
+        koTimer: 0,
+        respawnTimer: 0,
+        attackCd: Math.random() * 1.0,
+        hitFlashTimer: 0,
+        walkPhase: Math.random() * 6,
+        laneOffset: (i - 1.5) * 6,
+        rig,
+      });
     });
+  }
+
+  private spawnPitBosses(mapId: MapId): void {
+    if (mapId === 'crag_mine') {
+      const belMesh = createPitBossMesh(this.mats);
+      belMesh.root.position.set(0, this.groundY(0, -68), -68);
+      this.worldGroup.add(belMesh.root);
+
+      const kalMesh = createKallianaBossMesh(this.mats);
+      kalMesh.root.position.set(-58, this.groundY(-58, 46), 46);
+      this.worldGroup.add(kalMesh.root);
+
+      this.pitBosses = [
+        {
+          id: 'belpheron',
+          name: 'PIT BOSS: BELPHERON',
+          title: 'Penjaga Kapsul Talik · Crag Utara',
+          accentHex: '#f43f5e',
+          colorNum: 0xf43f5e,
+          x: 0,
+          z: -68,
+          homeX: 0,
+          homeZ: -68,
+          yaw: 0,
+          hp: 950,
+          maxHp: 950,
+          alive: true,
+          respawnTimer: 0,
+          attackCd: 1.5,
+          slamCd: 4.5,
+          hitFlashTimer: 0,
+          walkPhase: 0,
+          mesh: belMesh,
+        },
+        {
+          id: 'kalliana',
+          name: 'PIT BOSS: KALLIANA',
+          title: 'Ratu Aether · Kawah Barat Daya',
+          accentHex: '#c084fc',
+          colorNum: 0xa855f7,
+          x: -58,
+          z: 46,
+          homeX: -58,
+          homeZ: 46,
+          yaw: 0.8,
+          hp: 820,
+          maxHp: 820,
+          alive: true,
+          respawnTimer: 0,
+          attackCd: 1.2,
+          slamCd: 4.0,
+          hitFlashTimer: 0,
+          walkPhase: 0,
+          mesh: kalMesh,
+        },
+      ];
+      return;
+    }
+
+    // Each HQ map also has a Sector Mini-Boss deep in its northern hunting valley
+    const bx = mapId === 'iron_hq' ? -36 : mapId === 'terra_hq' ? 36 : 0;
+    const bz = -68;
+    const isKalliana = mapId === 'astral_hq';
+    const mesh = isKalliana ? createKallianaBossMesh(this.mats) : createPitBossMesh(this.mats);
+    mesh.root.position.set(bx, this.groundY(bx, bz), bz);
+    this.worldGroup.add(mesh.root);
+
+    this.pitBosses = [
+      {
+        id: isKalliana ? 'kalliana' : 'belpheron',
+        name:
+          mapId === 'iron_hq'
+            ? 'ELIT SEKTOR: TITAN BASALT'
+            : mapId === 'terra_hq'
+              ? 'ELIT SEKTOR: GOLEM NGARAI'
+              : 'ELIT SEKTOR: KALLIANA AETHER',
+        title: `Penjaga Lembah ${MAP_CONFIGS[mapId].shortName}`,
+        accentHex: isKalliana ? '#c084fc' : '#f43f5e',
+        colorNum: isKalliana ? 0xa855f7 : 0xf43f5e,
+        x: bx,
+        z: bz,
+        homeX: bx,
+        homeZ: bz,
+        yaw: 0,
+        hp: 620,
+        maxHp: 620,
+        alive: true,
+        respawnTimer: 0,
+        attackCd: 1.6,
+        slamCd: 4.8,
+        hitFlashTimer: 0,
+        walkPhase: 0,
+        mesh,
+      },
+    ];
   }
 
   // --- Public Game Lifecycle API ---
 
-  public startGame(faction: FactionId, saved?: PersistedProgress | null): void {
+  public startGame(
+    faction: FactionId,
+    saved?: PersistedProgress | null,
+    mapOverride?: MapId | null,
+    nearPortal = false,
+  ): void {
     this.playerFaction = faction;
     const cfg = FACTION_CONFIGS[faction];
 
@@ -1037,6 +1383,13 @@ export class AetherisEngine {
       if (!this.inventory.weapons.includes(this.equippedWeaponId)) {
         this.inventory.weapons = [this.equippedWeaponId, ...this.inventory.weapons];
       }
+      this.equippedArmor = normalizeEquippedArmor(saved.equippedArmor, faction);
+      for (const slot of ARMOR_SLOTS) {
+        const aid = this.equippedArmor[slot];
+        if (!this.inventory.armors.includes(aid)) {
+          this.inventory.armors = [...this.inventory.armors, aid];
+        }
+      }
       this.weaponLevel = saved.weaponLevel;
       this.armorLevel = saved.armorLevel ?? 0;
       this.equippedRing = saved.equippedRing ?? null;
@@ -1045,7 +1398,7 @@ export class AetherisEngine {
       this.oreMined = saved.oreMined;
       this.dominance = { ...saved.dominance };
     } else {
-      this.classId = null; // Authentic RF: Start as Rekrut at Lv.1, pick Job at Lv.3!
+      this.classId = null; // Start as Rekrut at Lv.1, pick Job at Lv.3
       this.promoted = false;
       this.level = 1;
       this.xp = 0;
@@ -1054,6 +1407,7 @@ export class AetherisEngine {
       this.cpt = 0;
       this.inventory = createDefaultInventory(faction);
       this.equippedWeaponId = cfg.starterWeaponId;
+      this.equippedArmor = getStarterArmorSet(faction, 1); // Lv.1 Recruit Armor set!
       this.weaponLevel = 0;
       this.armorLevel = 0;
       this.equippedRing = null;
@@ -1063,18 +1417,23 @@ export class AetherisEngine {
       this.dominance = { iron: 34, terra: 33, astral: 33 };
     }
 
+    this.screenState = 'playing';
+    document.body.dataset.state = 'playing';
+    this.callbacks.onScreenStateChange('playing');
+
     this.buildPlayerMesh(faction);
     this.recomputeMaxVitals(true);
 
-    // Place player cleanly on open road plaza outside their base facing Crag Basin
-    this.px = cfg.spawnPos.x;
-    this.pz = cfg.spawnPos.z;
-    this.pyaw = cfg.spawnFacing;
-    this.camYaw = cfg.spawnFacing + Math.PI;
+    const targetMap: MapId =
+      mapOverride && MAP_CONFIGS[mapOverride]
+        ? mapOverride
+        : saved?.faction === faction && saved.currentMap && MAP_CONFIGS[saved.currentMap]
+          ? saved.currentMap
+          : getHomeMapForFaction(faction);
+
     this.camPitch = 0.34;
     this.camDistance = 16.5;
     this.camPresetIndex = 0;
-
     this.siegeMode = false;
     this.mechActive = false;
     this.battleMechRig.root.visible = false;
@@ -1086,31 +1445,37 @@ export class AetherisEngine {
     this.skillCooldowns = [0, 0, 0];
     this.skill4Cooldown = 0;
     this.potionCooldowns = [0, 0];
-    this.lockedTargetId = null;
-    this.autoAttack = false;
-    this.targetReticle.root.visible = false;
     this.keysHeld.clear();
-    this.miningTargetVein = null;
-    this.miningTimer = 0;
 
-    const py = groundHeightAt(this.px, this.pz);
-    const lookY = py + 1.8;
-    const initCamX = this.px + Math.sin(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
-    const initCamZ = this.pz + Math.cos(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
-    const initCamY = Math.max(
-      lookY + Math.sin(this.camPitch) * this.camDistance,
-      groundHeightAt(initCamX, initCamZ) + 1.15,
-    );
-    this.camCurrentLook.set(this.px, lookY, this.pz);
-    this.camCurrentPos.set(initCamX, initCamY, initCamZ);
+    this.loadMap(targetMap, undefined, false);
 
-    this.screenState = 'playing';
-    document.body.dataset.state = 'playing';
-    this.callbacks.onScreenStateChange('playing');
+    if (nearPortal) {
+      const portal = getPortalsForMap(targetMap)[0];
+      if (portal) {
+        const len = Math.hypot(portal.x, portal.z) || 1;
+        this.px = portal.x - (portal.x / len) * 6.4;
+        this.pz = portal.z - (portal.z / len) * 6.4;
+        this.pyaw = Math.atan2(portal.x - this.px, portal.z - this.pz);
+        this.camYaw = this.pyaw + Math.PI;
+        this.portalCooldown = 0;
+        const py = this.groundY(this.px, this.pz);
+        this.playerRig.root.position.set(this.px, py, this.pz);
+        this.playerRig.root.rotation.y = this.pyaw;
+        const lookY = py + 2.2;
+        const initCamX = this.px + Math.sin(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
+        const initCamZ = this.pz + Math.cos(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
+        const initCamY = Math.max(
+          lookY + Math.sin(this.camPitch) * this.camDistance,
+          this.groundY(initCamX, initCamZ) + 1.25,
+        );
+        this.camera.position.set(initCamX, initCamY, initCamZ);
+        this.camera.lookAt(portal.x, this.groundY(portal.x, portal.z) + 3.4, portal.z);
+      }
+    }
 
     const title = getCharacterJobTitle(this.playerFaction, this.classId, this.promoted);
     this.addLog(
-      `Bergabung dengan ${cfg.name} sebagai ${title} di ${cfg.baseName}. Capai Lv.${JOB_SELECT_LEVEL} untuk memilih Job!`,
+      `Bergabung dengan ${cfg.name} sebagai ${title} di ${MAP_CONFIGS[targetMap].name}. Tekan [M] untuk melihat Peta 4 Zona & lokasi Portal!`,
       'info',
     );
     this.emitHudSnapshot();
@@ -1129,9 +1494,7 @@ export class AetherisEngine {
 
   public respawnPlayer(): void {
     const cfg = FACTION_CONFIGS[this.playerFaction];
-    this.px = cfg.spawnPos.x;
-    this.pz = cfg.spawnPos.z;
-    this.pyaw = cfg.spawnFacing;
+    const homeMap = getHomeMapForFaction(this.playerFaction);
     this.siegeMode = false;
     this.mechActive = false;
     this.battleMechRig.root.visible = false;
@@ -1140,17 +1503,31 @@ export class AetherisEngine {
     this.screenState = 'playing';
     document.body.dataset.state = 'playing';
     this.callbacks.onScreenStateChange('playing');
+
+    if (this.currentMap !== homeMap) {
+      this.loadMap(homeMap, undefined, false);
+    } else {
+      this.px = cfg.spawnPos.x;
+      this.pz = cfg.spawnPos.z;
+      this.pyaw = cfg.spawnFacing;
+    }
     this.addLog(`Bangkit kembali di ${cfg.baseName}.`, 'info');
     this.emitHudSnapshot();
   }
 
   public teleportToBase(): void {
     const cfg = FACTION_CONFIGS[this.playerFaction];
-    this.px = cfg.spawnPos.x;
-    this.pz = cfg.spawnPos.z;
-    this.pyaw = cfg.spawnFacing;
+    const homeMap = getHomeMapForFaction(this.playerFaction);
     this.siegeMode = false;
+    if (this.currentMap !== homeMap) {
+      this.loadMap(homeMap, undefined, false);
+    } else {
+      this.px = cfg.spawnPos.x;
+      this.pz = cfg.spawnPos.z;
+      this.pyaw = cfg.spawnFacing;
+    }
     this.addLog(`Kembali cepat ke ${cfg.baseName}.`, 'info');
+    this.persistNow();
     this.emitHudSnapshot();
   }
 
@@ -1210,7 +1587,7 @@ export class AetherisEngine {
     }
     this.classId = chosenClassId;
     this.recomputeMaxVitals(true);
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
     soundEngine.playWarHorn();
     this.spawnShockwave(this.px, py + 0.3, this.pz, 0x22d3ee, 8.5, 0.65);
     this.spawnParticleBurst(this.px, py + 1.8, this.pz, 0x22d3ee, 32, 7.5);
@@ -1251,7 +1628,7 @@ export class AetherisEngine {
     this.promoted = true;
     this.recomputeMaxVitals(true);
     const cls = CLASS_CONFIGS[this.classId];
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
     soundEngine.playWarHorn();
     this.spawnShockwave(this.px, py + 0.3, this.pz, 0xfacc15, 9, 0.7);
     this.spawnParticleBurst(this.px, py + 1.8, this.pz, 0xfacc15, 36, 8);
@@ -1307,6 +1684,58 @@ export class AetherisEngine {
     return { ok: res.ok, message: res.message };
   }
 
+  public equipArmor(armorId: string): { ok: boolean; message: string } {
+    const armor = ARMOR_CATALOG[armorId];
+    if (!armor) return { ok: false, message: 'Zirah tidak ditemukan.' };
+    if (!this.inventory.armors.includes(armorId)) {
+      return { ok: false, message: 'Zirah belum dimiliki di dalam Inventory.' };
+    }
+    if (armor.faction !== this.playerFaction) {
+      return {
+        ok: false,
+        message: `${armor.name} khusus untuk bangsa ${FACTION_CONFIGS[armor.faction].name}.`,
+      };
+    }
+    if (this.level < armor.minLevel) {
+      return {
+        ok: false,
+        message: `${armor.name} memerlukan minimal Level ${armor.minLevel}!`,
+      };
+    }
+    this.equippedArmor = {
+      ...this.equippedArmor,
+      [armor.slot]: armorId,
+    };
+    if (this.playerGlb) {
+      applyGlbArmorVisuals(
+        this.playerGlb,
+        getEquippedArmorTierMap(this.equippedArmor, this.playerFaction),
+      );
+    }
+    this.recomputeMaxVitals(false);
+    soundEngine.playMineChime();
+    const totals = getEquippedArmorTotals(this.equippedArmor, this.playerFaction);
+    this.addLog(
+      `Memasang ${armor.name} (${armor.slotLabel} · ${armor.tierLabel}).${totals.setBonusLabel ? ` ${totals.setBonusLabel}!` : ''}`,
+      'reward',
+    );
+    this.persistNow();
+    this.emitHudSnapshot();
+    return { ok: true, message: `${armor.name} berhasil dipasang!` };
+  }
+
+  public buyArmor(armorId: string): { ok: boolean; message: string } {
+    const res = buyArmorFromShop(this.inventory, armorId, this.playerFaction);
+    if (res.ok) {
+      this.inventory = res.inventory;
+      soundEngine.playMineChime();
+      this.addLog(res.message, 'reward');
+      this.persistNow();
+      this.emitHudSnapshot();
+    }
+    return { ok: res.ok, message: res.message };
+  }
+
   public refineOre(
     batches = 1,
     talikKind: 'ignis' | 'favor' = 'ignis',
@@ -1334,7 +1763,7 @@ export class AetherisEngine {
       soundEngine.playUpgradeResult(succeeded);
       this.spawnParticleBurst(
         this.px,
-        groundHeightAt(this.px, this.pz) + 1.5,
+        this.groundY(this.px, this.pz) + 1.5,
         this.pz,
         succeeded ? getWeaponTier(this.weaponLevel).auraColorNum : 0xef4444,
         24,
@@ -1364,7 +1793,7 @@ export class AetherisEngine {
       soundEngine.playUpgradeResult(succeeded);
       this.spawnParticleBurst(
         this.px,
-        groundHeightAt(this.px, this.pz) + 1.5,
+        this.groundY(this.px, this.pz) + 1.5,
         this.pz,
         succeeded ? 0x38bdf8 : 0xef4444,
         24,
@@ -1432,7 +1861,7 @@ export class AetherisEngine {
     const idx = kind === 'hp' ? 0 : 1;
     if (this.potionCooldowns[idx] > 0) return;
 
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
     if (kind === 'hp') {
       if (this.inventory.hpPotions <= 0) {
         this.addLog('Ramuan HP habis! Beli di Pedagang Logistik markas.', 'warning');
@@ -1487,7 +1916,7 @@ export class AetherisEngine {
     const cls = CLASS_CONFIGS[this.classId];
     this.energy -= cost;
     this.skill4Cooldown = this.skill4MaxCooldown;
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
 
     soundEngine.playWarHorn();
     this.camTrauma = Math.min(1, this.camTrauma + 0.65);
@@ -1528,8 +1957,8 @@ export class AetherisEngine {
       this.addDamagePop(this.px, py + 3.4, this.pz, 'Perisai MAU Penuh!', '#facc15', true);
     }
 
-    this.spawnShockwave(tx, groundHeightAt(tx, tz) + 0.3, tz, cfg.emissiveNum, 10.5, 0.65);
-    this.spawnParticleBurst(tx, groundHeightAt(tx, tz) + 1.8, tz, cfg.emissiveNum, 34, 8.5);
+    this.spawnShockwave(tx, this.groundY(tx, tz) + 0.3, tz, cfg.emissiveNum, 10.5, 0.65);
+    this.spawnParticleBurst(tx, this.groundY(tx, tz) + 1.8, tz, cfg.emissiveNum, 34, 8.5);
     this.applyPlayerAreaDamage(tx, tz, 9.5, dmgRes.damage, true, cls.preferredPt);
     this.gainPlayerPt(cls.preferredPt, 18);
     this.addLog(`ULTIMATE: ${cls.ultimateName}! Menghantam musuh di area target!`, 'combat');
@@ -1614,7 +2043,7 @@ export class AetherisEngine {
 
     this.energy -= skill.energyCost;
     this.skillCooldowns[idx] = skill.cooldown;
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
 
     if (slot === 1) {
       if (this.playerFaction === 'iron') {
@@ -1681,7 +2110,7 @@ export class AetherisEngine {
         y: py + (this.mechActive ? 2.4 : 1.5),
         z: this.pz,
         tx,
-        ty: groundHeightAt(tx, tz) + 1.1,
+        ty: this.groundY(tx, tz) + 1.1,
         tz,
         speed: 32,
         damage: dmgRes.damage,
@@ -1707,6 +2136,11 @@ export class AetherisEngine {
 
   public triggerInteract(): void {
     if (this.screenState !== 'playing' || !this.nearby) return;
+
+    if (this.nearby.kind === 'portal') {
+      this.enterPortal(this.nearby.id);
+      return;
+    }
 
     if (this.nearby.kind === 'loot') {
       const idx = this.lootDrops.findIndex((d) => d.id === this.nearby!.id);
@@ -1739,7 +2173,12 @@ export class AetherisEngine {
       return;
     }
 
-    if (this.nearby.kind === 'orb' && this.coreWar.orbActive && !this.coreWar.orbCarrierId) {
+    if (
+      this.currentMap === 'crag_mine' &&
+      this.nearby.kind === 'orb' &&
+      this.coreWar.orbActive &&
+      !this.coreWar.orbCarrierId
+    ) {
       this.coreWar.orbCarrierId = 'player';
       this.coreWar.orbCarrierFaction = this.playerFaction;
       soundEngine.playWarHorn();
@@ -1749,6 +2188,7 @@ export class AetherisEngine {
     }
 
     if (
+      this.currentMap === 'crag_mine' &&
       this.nearby.kind === 'altar' &&
       this.coreWar.orbActive &&
       this.coreWar.orbCarrierId === 'player'
@@ -1795,7 +2235,7 @@ export class AetherisEngine {
         return;
       }
     }
-    if (code === 'KeyM') {
+    if (code === 'KeyN') {
       this.toggleMute();
       return;
     }
@@ -1984,8 +2424,8 @@ export class AetherisEngine {
     this.camCurrentLook.set(0, -1.2, 0);
     this.camera.position.copy(this.camCurrentPos);
     this.camera.lookAt(this.camCurrentLook);
-    if (this.animatedBaseParts.skyGroup) {
-      this.animatedBaseParts.skyGroup.position.set(this.camera.position.x, 0, this.camera.position.z);
+    if (this.skyGroup) {
+      this.skyGroup.position.set(this.camera.position.x, 0, this.camera.position.z);
     }
   }
 
@@ -2001,22 +2441,35 @@ export class AetherisEngine {
       item.mesh.rotation.y += dt * 0.65;
     });
 
-    // Rotate NPC indicators
+    // Spin Dimensional Portal Gates at map edges
+    for (let i = 0; i < this.portalVisuals.length; i++) {
+      const pv = this.portalVisuals[i];
+      pv.vortexRing.rotation.z += dt * 1.45;
+      const mat = pv.innerDisc.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.28 + Math.sin(this.elapsed * 3.2 + i * 1.3) * 0.1;
+    }
+
+    // Rotate NPC indicators & idle breathe on GLB NPCs
     for (const npc of this.npcs) {
-      const ind = npc.rig.bodyGroup.getObjectByName('npc_indicator');
+      const ind = npc.rig.root.getObjectByName('npc_indicator');
       if (ind) {
         ind.rotation.y += dt * 2.1;
         ind.position.y = 2.95 + Math.sin(this.elapsed * 3 + npc.x) * 0.16;
       }
+      if (npc.glb) {
+        animateGlbCharacter(npc.glb, dt, false, 0, false, false, this.elapsed + npc.x * 0.1);
+      }
     }
 
-    // Rotate Control Core crystals & rings
+    // Rotate Control Core crystals & rings (visible on crag_mine)
+    const isCrag = this.currentMap === 'crag_mine';
     (['iron', 'terra', 'astral'] as FactionId[]).forEach((f, idx) => {
       const coreData = this.coreWar.cores[f];
       const vis = this.coreVisuals[f];
-      vis.crystal.visible = !coreData.destroyed;
-      vis.ring.visible = !coreData.destroyed;
-      if (!coreData.destroyed) {
+      vis.group.visible = isCrag;
+      vis.crystal.visible = isCrag && !coreData.destroyed;
+      vis.ring.visible = isCrag && !coreData.destroyed;
+      if (isCrag && !coreData.destroyed) {
         vis.crystal.rotation.y += dt * (this.coreWar.phase === 'active' ? 2.2 : 0.7);
         vis.ring.rotation.x = Math.sin(this.elapsed * 1.4 + idx) * 0.6;
         vis.ring.rotation.y -= dt * 1.4;
@@ -2025,43 +2478,52 @@ export class AetherisEngine {
             ? 2.1 + Math.sin(this.elapsed * 6) * 0.5
             : 1.45;
       }
-      this.coreLights[f].intensity = coreData.destroyed
-        ? 0.4
-        : this.coreWar.phase === 'active'
-          ? 6.2
-          : 4.0;
+      this.coreLights[f].visible = isCrag;
+      this.coreLights[f].intensity = !isCrag
+        ? 0
+        : coreData.destroyed
+          ? 0.4
+          : this.coreWar.phase === 'active'
+            ? 6.2
+            : 4.0;
     });
 
     // Rotate Central Altar ring & Penjaga Aetherstone (HSK) aligned to winner faction
-    this.altarRing.rotation.y += dt * 1.1;
-    this.altarRing.rotation.x = Math.PI * 0.18 + Math.sin(this.elapsed * 1.2) * 0.12;
-    const altarColor = this.coreWar.winnerFaction
-      ? FACTION_CONFIGS[this.coreWar.winnerFaction].emissiveNum
-      : 0x38bdf8;
-    this.altarBeaconMat.color.setHex(altarColor);
-    this.altarBeaconMat.emissive.setHex(altarColor);
+    if (isCrag) {
+      this.altarRing.rotation.y += dt * 1.1;
+      this.altarRing.rotation.x = Math.PI * 0.18 + Math.sin(this.elapsed * 1.2) * 0.12;
+      const altarColor = this.coreWar.winnerFaction
+        ? FACTION_CONFIGS[this.coreWar.winnerFaction].emissiveNum
+        : 0x38bdf8;
+      this.altarBeaconMat.color.setHex(altarColor);
+      this.altarBeaconMat.emissive.setHex(altarColor);
 
-    if (this.keeperVisual) {
-      this.keeperVisual.root.position.y =
-        groundHeightAt(0, 0) + 6.4 + Math.sin(this.elapsed * 1.8) * 0.65;
-      this.keeperVisual.root.rotation.y += dt * 0.6;
-      this.keeperVisual.ringOuter.rotation.z += dt * 1.3;
-      this.keeperVisual.ringInner.rotation.y -= dt * 1.8;
-      this.keeperVisual.coreMat.color.setHex(altarColor);
-      this.keeperVisual.coreMat.emissive.setHex(altarColor);
-    }
+      if (this.keeperVisual) {
+        this.keeperVisual.root.visible = true;
+        this.keeperVisual.root.position.y =
+          this.groundY(0, 0) + 6.4 + Math.sin(this.elapsed * 1.8) * 0.65;
+        this.keeperVisual.root.rotation.y += dt * 0.6;
+        this.keeperVisual.ringOuter.rotation.z += dt * 1.3;
+        this.keeperVisual.ringInner.rotation.y -= dt * 1.8;
+        this.keeperVisual.coreMat.color.setHex(altarColor);
+        this.keeperVisual.coreMat.emissive.setHex(altarColor);
+      }
 
-    // Core Orb floating visual
-    if (this.coreWar.orbActive) {
-      this.coreOrbMesh.visible = true;
-      const oy = groundHeightAt(this.coreWar.orbX, this.coreWar.orbZ);
-      this.coreOrbMesh.position.set(
-        this.coreWar.orbX,
-        oy + (this.coreWar.orbCarrierId ? 3.5 : 1.7 + Math.sin(this.elapsed * 4) * 0.35),
-        this.coreWar.orbZ,
-      );
-      this.coreOrbMesh.rotation.y += dt * 2.5;
+      // Core Orb floating visual
+      if (this.coreWar.orbActive) {
+        this.coreOrbMesh.visible = true;
+        const oy = this.groundY(this.coreWar.orbX, this.coreWar.orbZ);
+        this.coreOrbMesh.position.set(
+          this.coreWar.orbX,
+          oy + (this.coreWar.orbCarrierId ? 3.5 : 1.7 + Math.sin(this.elapsed * 4) * 0.35),
+          this.coreWar.orbZ,
+        );
+        this.coreOrbMesh.rotation.y += dt * 2.5;
+      } else {
+        this.coreOrbMesh.visible = false;
+      }
     } else {
+      this.keeperVisual.root.visible = false;
       this.coreOrbMesh.visible = false;
     }
 
@@ -2087,12 +2549,15 @@ export class AetherisEngine {
       }
     }
     if (nearestVein) {
+      this.oreLight.visible = true;
       this.oreLight.position.set(
         nearestVein.x,
-        groundHeightAt(nearestVein.x, nearestVein.z) + 2.1,
+        this.groundY(nearestVein.x, nearestVein.z) + 2.1,
         nearestVein.z,
       );
       this.oreLight.intensity = 4.2 + Math.sin(this.elapsed * 3.5) * 0.7;
+    } else {
+      this.oreLight.visible = false;
     }
   }
 
@@ -2100,7 +2565,7 @@ export class AetherisEngine {
     const cfg = FACTION_CONFIGS[this.playerFaction];
 
     // Passive energy & base HP regeneration
-    const region = getRegionAt(this.px, this.pz);
+    const region = getRegionAt(this.px, this.pz, this.currentMap);
     const inOwnBase =
       (this.playerFaction === 'iron' && region === 'iron_bastion') ||
       (this.playerFaction === 'terra' && region === 'terra_citadel') ||
@@ -2112,6 +2577,7 @@ export class AetherisEngine {
     }
 
     // Cooldowns & timers
+    this.portalCooldown = Math.max(0, this.portalCooldown - dt);
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     this.attackSwingTimer = Math.max(0, this.attackSwingTimer - dt);
     this.attackBuffer = Math.max(0, this.attackBuffer - dt);
@@ -2212,36 +2678,34 @@ export class AetherisEngine {
     }
 
     // Update Player 3D mesh & animations
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
     this.playerRig.root.position.set(this.px, py, this.pz);
     this.playerRig.root.rotation.y = this.pyaw;
 
-    if (this.customGlbMixer) {
-      this.customGlbMixer.update(dt);
-      const wantAnim: 'idle' | 'run' = isMoving ? 'run' : 'idle';
-      if (wantAnim !== this.customGlbActiveAnim) {
-        const prev = this.customGlbActions[this.customGlbActiveAnim];
-        const next = this.customGlbActions[wantAnim];
-        if (prev && next && prev !== next) {
-          next.reset().fadeIn(0.18).play();
-          prev.fadeOut(0.18);
-        }
-        this.customGlbActiveAnim = wantAnim;
-      }
+    if (this.playerGlb) {
+      animateGlbCharacter(
+        this.playerGlb,
+        dt,
+        isMoving,
+        this.walkDist * 2.2,
+        this.attackSwingTimer > 0,
+        this.siegeMode,
+        this.elapsed,
+      );
+    } else {
+      const swing = isMoving ? Math.sin(this.walkDist * 2.2) * 0.65 : 0;
+      this.playerRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLeg.rotation.x, swing, 14, dt);
+      this.playerRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLeg.rotation.x, -swing, 14, dt);
+      this.playerRig.leftArm.rotation.x = THREE.MathUtils.damp(this.playerRig.leftArm.rotation.x, -swing * 0.75, 14, dt);
+
+      const attackArmTarget = this.attackSwingTimer > 0 ? -1.15 : swing * 0.65;
+      this.playerRig.rightArm.rotation.x = THREE.MathUtils.damp(
+        this.playerRig.rightArm.rotation.x,
+        attackArmTarget,
+        18,
+        dt,
+      );
     }
-
-    const swing = isMoving ? Math.sin(this.walkDist * 2.2) * 0.65 : 0;
-    this.playerRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLeg.rotation.x, swing, 14, dt);
-    this.playerRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLeg.rotation.x, -swing, 14, dt);
-    this.playerRig.leftArm.rotation.x = THREE.MathUtils.damp(this.playerRig.leftArm.rotation.x, -swing * 0.75, 14, dt);
-
-    const attackArmTarget = this.attackSwingTimer > 0 ? -1.15 : swing * 0.65;
-    this.playerRig.rightArm.rotation.x = THREE.MathUtils.damp(
-      this.playerRig.rightArm.rotation.x,
-      attackArmTarget,
-      18,
-      dt,
-    );
 
     // Iron Dominion shoulder Siege Cannon unfold animation
     if (this.playerRig.siegeCannonGroup) {
@@ -2322,7 +2786,7 @@ export class AetherisEngine {
         if (Math.random() < 0.35) {
           this.spawnParticleBurst(
             this.miningTargetVein.x,
-            groundHeightAt(this.miningTargetVein.x, this.miningTargetVein.z) + 1.2,
+            this.groundY(this.miningTargetVein.x, this.miningTargetVein.z) + 1.2,
             this.miningTargetVein.z,
             0x22d3ee,
             3,
@@ -2337,12 +2801,22 @@ export class AetherisEngine {
       }
     }
 
-    // Core Orb position sync if player carries it
-    if (this.coreWar.orbActive && this.coreWar.orbCarrierId === 'player') {
+    // Auto-warp when stepping directly inside an edge portal vortex
+    if (this.portalCooldown <= 0) {
+      for (const pv of this.portalVisuals) {
+        if (Math.hypot(pv.def.x - this.px, pv.def.z - this.pz) < 3.1) {
+          this.enterPortal(pv.def.id);
+          return;
+        }
+      }
+    }
+
+    // Core Orb position sync if player carries it inside Crag Basin
+    if (this.currentMap === 'crag_mine' && this.coreWar.orbActive && this.coreWar.orbCarrierId === 'player') {
       this.coreWar.orbX = this.px;
       this.coreWar.orbZ = this.pz;
       // Auto-deliver when stepping right onto Central Altar
-      if (Math.hypot(this.px, this.pz) < 5.5) {
+      if (Math.hypot(this.px, this.pz) < 6.0) {
         this.finishCoreOrbDelivery(this.playerFaction, true);
       }
     }
@@ -2428,7 +2902,7 @@ export class AetherisEngine {
     });
 
     soundEngine.playAttack(this.playerFaction, this.siegeMode || this.mechActive || weapon.type === 'launcher');
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
 
     const isProjectileWeapon =
       this.siegeMode ||
@@ -2449,7 +2923,7 @@ export class AetherisEngine {
         y: py + (this.mechActive ? 2.2 : 1.5),
         z: this.pz + Math.cos(this.pyaw) * 0.8,
         tx,
-        ty: groundHeightAt(tx, tz) + 1.1,
+        ty: this.groundY(tx, tz) + 1.1,
         tz,
         speed: this.siegeMode || weapon.type === 'bow' ? 36 : weapon.type === 'launcher' ? 26 : 31,
         damage: dmgRes.damage,
@@ -2487,7 +2961,7 @@ export class AetherisEngine {
     const orbitAngle = this.elapsed * 1.8;
     const goalX = this.px + Math.cos(orbitAngle) * 2.6;
     const goalZ = this.pz + Math.sin(orbitAngle) * 2.6;
-    const goalY = groundHeightAt(goalX, goalZ) + 2.4 + Math.sin(this.elapsed * 3.5) * 0.35;
+    const goalY = this.groundY(goalX, goalZ) + 2.4 + Math.sin(this.elapsed * 3.5) * 0.35;
     const k = 1 - Math.exp(-6 * dt);
     this.guardianPos.x += (goalX - this.guardianPos.x) * k;
     this.guardianPos.y += (goalY - this.guardianPos.y) * k;
@@ -2516,7 +2990,7 @@ export class AetherisEngine {
           y: this.guardianPos.y,
           z: this.guardianPos.z,
           tx: target.x,
-          ty: groundHeightAt(target.x, target.z) + 1.1,
+          ty: this.groundY(target.x, target.z) + 1.1,
           tz: target.z,
           speed: 30,
           damage: dmgRes.damage,
@@ -2545,7 +3019,7 @@ export class AetherisEngine {
     soundEngine.playMineChime();
     this.spawnParticleBurst(
       vein.x,
-      groundHeightAt(vein.x, vein.z) + 1.3,
+      this.groundY(vein.x, vein.z) + 1.3,
       vein.z,
       0x22d3ee,
       20,
@@ -2553,7 +3027,7 @@ export class AetherisEngine {
     );
     this.addDamagePop(
       vein.x,
-      groundHeightAt(vein.x, vein.z) + 2.2,
+      this.groundY(vein.x, vein.z) + 2.2,
       vein.z,
       `+${bonus} Prime Ore`,
       '#22d3ee',
@@ -2577,7 +3051,7 @@ export class AetherisEngine {
     nextDom[others[1]] = rem - nextDom[others[0]];
     this.dominance = nextDom;
 
-    const ay = groundHeightAt(0, 0);
+    const ay = this.groundY(0, 0);
     this.spawnShockwave(0, ay + 0.5, 0, FACTION_CONFIGS[faction].emissiveNum, 16, 0.9);
     this.spawnParticleBurst(0, ay + 3.2, 0, FACTION_CONFIGS[faction].emissiveNum, 36, 9);
     soundEngine.playWarHorn();
@@ -2612,12 +3086,13 @@ export class AetherisEngine {
   // --- RF-Inspired Penjaga Aetherstone (Holystone Keeper) & Pit Boss Belpheron ---
 
   private updateAetherstoneKeeper(dt: number): void {
+    if (this.currentMap !== 'crag_mine') return;
     const owner = this.coreWar.winnerFaction;
     if (!owner) return;
     this.keeperFireCd = Math.max(0, this.keeperFireCd - dt);
     if (this.keeperFireCd > 0) return;
 
-    const ky = groundHeightAt(0, 0) + 6.4;
+    const ky = this.groundY(0, 0) + 6.4;
     const beamColor = FACTION_CONFIGS[owner].emissiveNum;
 
     // Attack rival trespasser soldiers inside Crag Basin (< 26m)
@@ -2630,7 +3105,7 @@ export class AetherisEngine {
           y: ky,
           z: 0,
           tx: s.x,
-          ty: groundHeightAt(s.x, s.z) + 1.2,
+          ty: this.groundY(s.x, s.z) + 1.2,
           tz: s.z,
           speed: 32,
           damage: 42,
@@ -2652,7 +3127,7 @@ export class AetherisEngine {
         y: ky,
         z: 0,
         tx: this.px,
-        ty: groundHeightAt(this.px, this.pz) + 1.3,
+        ty: this.groundY(this.px, this.pz) + 1.3,
         tz: this.pz,
         speed: 28,
         damage: 26,
@@ -2675,7 +3150,7 @@ export class AetherisEngine {
           pb.x = pb.homeX;
           pb.z = pb.homeZ;
           pb.mesh.root.visible = true;
-          pb.mesh.root.position.set(pb.x, groundHeightAt(pb.x, pb.z), pb.z);
+          pb.mesh.root.position.set(pb.x, this.groundY(pb.x, pb.z), pb.z);
           this.addLog(`PERINGATAN: ${pb.name} kembali bangkit di Lembah Cartella!`, 'war');
           this.triggerWarBanner(
             `${pb.name} MUNCUL!`,
@@ -2719,7 +3194,7 @@ export class AetherisEngine {
         pb.mesh.rightArm.rotation.x = -Math.sin(pb.walkPhase) * 0.45;
       }
 
-      const pby = groundHeightAt(pb.x, pb.z);
+      const pby = this.groundY(pb.x, pb.z);
       pb.mesh.root.position.set(pb.x, pby, pb.z);
       pb.mesh.root.rotation.y = pb.yaw;
 
@@ -2755,7 +3230,7 @@ export class AetherisEngine {
       soundEngine.playHit(true);
       this.addDamagePop(
         pb.x,
-        groundHeightAt(pb.x, pb.z) + 4.4,
+        this.groundY(pb.x, pb.z) + 4.4,
         pb.z,
         isCrit ? `${amount}!` : `${amount}`,
         isCrit ? '#fbbf24' : '#fda4af',
@@ -2772,7 +3247,7 @@ export class AetherisEngine {
         this.lockedTargetId = null;
         this.autoAttack = false;
       }
-      const pby = groundHeightAt(pb.x, pb.z);
+      const pby = this.groundY(pb.x, pb.z);
       this.spawnShockwave(pb.x, pby + 0.4, pb.z, pb.colorNum, 14, 0.75);
       this.spawnParticleBurst(pb.x, pby + 2.5, pb.z, 0xfacc15, 38, 9);
       soundEngine.playWarHorn();
@@ -2804,6 +3279,24 @@ export class AetherisEngine {
           lootCores: 3,
           accessory: dropAcc,
         });
+
+        // Also award a random unowned Tier-2/Tier-3 faction armor piece from the Pit Boss!
+        const candidateArmors = ARMOR_SLOTS.flatMap((slot) => [
+          getArmorId(this.playerFaction, 2, slot),
+          getArmorId(this.playerFaction, 3, slot),
+        ]).filter((id) => !this.inventory.armors.includes(id));
+        if (candidateArmors.length > 0) {
+          const droppedArmorId =
+            candidateArmors[Math.floor(Math.random() * candidateArmors.length)];
+          this.inventory.armors = [...this.inventory.armors, droppedArmorId];
+          const droppedArmor = ARMOR_CATALOG[droppedArmorId];
+          if (droppedArmor) {
+            this.addLog(
+              `Rampasan Zirah Pit Boss: ${droppedArmor.name} (${droppedArmor.tierLabel}) masuk ke Inventory [I]!`,
+              'reward',
+            );
+          }
+        }
 
         this.addLog(
           `${pb.name} TUMBANG! (+80 CPT) Kapsul Rampasan Legendaris jatuh di tanah — ambil dengan [E]!`,
@@ -2837,8 +3330,8 @@ export class AetherisEngine {
     accessory?: AccessoryItem;
   }): void {
     const visual = createLootCapsuleMesh(opts.colorHex);
-    visual.root.position.set(opts.x, groundHeightAt(opts.x, opts.z), opts.z);
-    this.scene.add(visual.root);
+    visual.root.position.set(opts.x, this.groundY(opts.x, opts.z), opts.z);
+    this.worldGroup.add(visual.root);
     this.lootDrops.push({
       id: `loot_${this.nextLootId++}`,
       ...opts,
@@ -2854,7 +3347,7 @@ export class AetherisEngine {
       drop.visual.crystal.rotation.y += dt * 2.4;
       drop.visual.crystal.position.y = 0.9 + Math.sin(this.elapsed * 3.6 + i) * 0.22;
       if (drop.life <= 0) {
-        this.scene.remove(drop.visual.root);
+        this.worldGroup.remove(drop.visual.root);
         this.lootDrops.splice(i, 1);
         continue;
       }
@@ -2868,7 +3361,7 @@ export class AetherisEngine {
   private collectLootDrop(index: number): void {
     const drop = this.lootDrops[index];
     if (!drop) return;
-    this.scene.remove(drop.visual.root);
+    this.worldGroup.remove(drop.visual.root);
     this.lootDrops.splice(index, 1);
 
     const existingAcc = this.inventory.accessories;
@@ -2887,12 +3380,12 @@ export class AetherisEngine {
       accessories: nextAcc,
     };
     soundEngine.playUpgradeResult(true);
-    const y = groundHeightAt(drop.x, drop.z);
+    const y = this.groundY(drop.x, drop.z);
     this.spawnParticleBurst(drop.x, y + 1.1, drop.z, drop.colorHex, 20, 5.5);
     this.addDamagePop(drop.x, y + 2.2, drop.z, drop.label, '#facc15', true);
     const accNote =
       drop.accessory && !hasAcc
-        ? ` + Aksesoris [${drop.accessory.name}] (buka Tas [I] untuk pasang!)`
+        ? ` + Aksesoris [${drop.accessory.name}] (buka Inventory [I] untuk pasang!)`
         : '';
     this.addLog(`Mengambil ${drop.label}!${accNote}`, 'reward');
     this.persistNow();
@@ -2966,7 +3459,7 @@ export class AetherisEngine {
         m.rig.telegraphRing.scale.setScalar(pulse);
         if (m.windupTimer <= 0) {
           m.rig.telegraphRing.visible = false;
-          this.spawnShockwave(m.x, groundHeightAt(m.x, m.z) + 0.15, m.z, 0xf43f5e, 4.2, 0.35);
+          this.spawnShockwave(m.x, this.groundY(m.x, m.z) + 0.15, m.z, 0xf43f5e, 4.2, 0.35);
           if (Math.hypot(this.px - m.x, this.pz - m.z) < 4.3) {
             this.damagePlayer(m.attack * 1.45, m.name);
           }
@@ -2999,10 +3492,10 @@ export class AetherisEngine {
             m.attackCd = 1.9;
             this.spawnProjectile({
               x: m.x,
-              y: groundHeightAt(m.x, m.z) + 1.1,
+              y: this.groundY(m.x, m.z) + 1.1,
               z: m.z,
               tx: targetX,
-              ty: groundHeightAt(targetX, targetZ) + 1.0,
+              ty: this.groundY(targetX, targetZ) + 1.0,
               tz: targetZ,
               speed: 17,
               damage: m.attack,
@@ -3054,7 +3547,7 @@ export class AetherisEngine {
         }
       }
 
-      const my = groundHeightAt(m.x, m.z);
+      const my = this.groundY(m.x, m.z);
       m.rig.root.position.set(m.x, my, m.z);
       m.rig.root.rotation.y = m.yaw;
       if (moving) {
@@ -3073,17 +3566,26 @@ export class AetherisEngine {
       if (!s.alive) {
         if (s.koTimer > 0) {
           s.koTimer = Math.max(0, s.koTimer - dt);
-          s.rig.bodyGroup.rotation.x = THREE.MathUtils.lerp(Math.PI * 0.48, 0, s.koTimer / 0.35);
+          const fallPitch = THREE.MathUtils.lerp(Math.PI * 0.48, 0, s.koTimer / 0.35);
+          if (s.glb) s.glb.group.rotation.x = fallPitch;
+          else s.rig.bodyGroup.rotation.x = fallPitch;
           if (s.koTimer <= 0) s.rig.root.visible = false;
         } else {
           s.respawnTimer -= dt;
           if (s.respawnTimer <= 0) {
-            const base = BASE_POSITIONS[s.faction];
+            const cragOutposts: Record<FactionId, { x: number; z: number }> = {
+              iron: { x: -64, z: -44 },
+              terra: { x: 64, z: -44 },
+              astral: { x: 0, z: 74 },
+            };
+            const spawnHub =
+              this.currentMap === 'crag_mine' ? cragOutposts[s.faction] : BASE_POSITIONS[s.faction];
             s.alive = true;
             s.hp = s.maxHp;
-            s.x = base.x * 0.82 + s.laneOffset;
-            s.z = base.z * 0.82 + s.laneOffset * 0.5;
+            s.x = spawnHub.x * 0.85 + s.laneOffset;
+            s.z = spawnHub.z * 0.85 + s.laneOffset * 0.4;
             s.rig.bodyGroup.rotation.set(0, 0, 0);
+            if (s.glb) s.glb.group.rotation.set(0, 0, 0);
             s.rig.root.visible = true;
           }
         }
@@ -3097,10 +3599,12 @@ export class AetherisEngine {
       }
       s.attackCd = Math.max(0, s.attackCd - dt);
 
-      // If this soldier carries the Core Orb, march straight to Central Altar!
-      if (this.coreWar.orbActive && this.coreWar.orbCarrierId === s.id) {
+      const isCrag = this.currentMap === 'crag_mine';
+
+      // If this soldier carries the Core Orb inside Crag Basin, march straight to Central Altar!
+      if (isCrag && this.coreWar.orbActive && this.coreWar.orbCarrierId === s.id) {
         const dAltar = Math.hypot(s.x, s.z);
-        if (dAltar < 4.5) {
+        if (dAltar < 5.0) {
           this.finishCoreOrbDelivery(s.faction, false);
         } else {
           const speed = 6.0;
@@ -3114,10 +3618,10 @@ export class AetherisEngine {
         continue;
       }
 
-      // If Core Orb is dropped on the ground and close, race to pick it up
-      if (this.coreWar.orbActive && !this.coreWar.orbCarrierId) {
+      // If Core Orb is dropped on the ground in Crag Basin and close, race to pick it up
+      if (isCrag && this.coreWar.orbActive && !this.coreWar.orbCarrierId) {
         const dOrb = Math.hypot(this.coreWar.orbX - s.x, this.coreWar.orbZ - s.z);
-        if (dOrb < 24) {
+        if (dOrb < 28) {
           if (dOrb < 2.2) {
             this.coreWar.orbCarrierId = s.id;
             this.coreWar.orbCarrierFaction = s.faction;
@@ -3135,16 +3639,16 @@ export class AetherisEngine {
         }
       }
 
-      // Look for enemy soldier, mutant, player (if rival), or vulnerable enemy Core during Core War
-      let tx = s.laneOffset * 2.2;
-      let tz = s.laneOffset * 1.4;
+      // Default patrol waypoint (Crag Basin center on crag_mine, or perimeter road outside HQ on HQ maps)
+      let tx = isCrag ? s.laneOffset * 2.8 : s.laneOffset * 2.6;
+      let tz = isCrag ? s.laneOffset * 1.8 : -4 + Math.sin(this.elapsed * 0.25 + s.laneOffset) * 18;
       let targetDist = Infinity;
       let hasEnemy = false;
 
       for (const other of this.soldiers) {
         if (!other.alive || other.faction === s.faction) continue;
         const d = Math.hypot(other.x - s.x, other.z - s.z);
-        if (d < 16 && d < targetDist) {
+        if (d < 18 && d < targetDist) {
           targetDist = d;
           tx = other.x;
           tz = other.z;
@@ -3156,7 +3660,7 @@ export class AetherisEngine {
         for (const m of this.mutants) {
           if (!m.alive) continue;
           const d = Math.hypot(m.x - s.x, m.z - s.z);
-          if (d < 14 && d < targetDist) {
+          if (d < 16 && d < targetDist) {
             targetDist = d;
             tx = m.x;
             tz = m.z;
@@ -3165,10 +3669,10 @@ export class AetherisEngine {
         }
       }
 
-      // Rival soldiers engage the player if close in wilds/basin
+      // Rival soldiers engage the player if close
       if (!hasEnemy && s.faction !== this.playerFaction && this.hp > 0) {
         const dP = Math.hypot(this.px - s.x, this.pz - s.z);
-        if (dP < 13) {
+        if (dP < 14) {
           targetDist = dP;
           tx = this.px;
           tz = this.pz;
@@ -3176,13 +3680,13 @@ export class AetherisEngine {
         }
       }
 
-      // During Core War, attack enemy Control Cores
-      if (!hasEnemy && this.coreWar.phase === 'active') {
+      // During Core War inside Crag Basin, attack enemy Control Cores
+      if (isCrag && !hasEnemy && this.coreWar.phase === 'active') {
         (['iron', 'terra', 'astral'] as FactionId[]).forEach((cf) => {
           if (cf === s.faction || this.coreWar.cores[cf].destroyed) return;
           const c = this.coreWar.cores[cf];
           const d = Math.hypot(c.x - s.x, c.z - s.z);
-          if (d < 26 && d < targetDist) {
+          if (d < 34 && d < targetDist) {
             targetDist = d;
             tx = c.x;
             tz = c.z;
@@ -3207,10 +3711,10 @@ export class AetherisEngine {
           s.attackCd = 1.35 + Math.random() * 0.45;
           this.spawnProjectile({
             x: s.x,
-            y: groundHeightAt(s.x, s.z) + 1.4,
+            y: this.groundY(s.x, s.z) + 1.4,
             z: s.z,
             tx,
-            ty: groundHeightAt(tx, tz) + 1.2,
+            ty: this.groundY(tx, tz) + 1.2,
             tz,
             speed: 24,
             damage: 16,
@@ -3235,10 +3739,24 @@ export class AetherisEngine {
   }
 
   private syncSoldierVisual(s: SoldierEntity, moving: boolean, dt: number): void {
-    s.rig.root.position.set(s.x, groundHeightAt(s.x, s.z), s.z);
+    s.rig.root.position.set(s.x, this.groundY(s.x, s.z), s.z);
     s.rig.root.rotation.y = s.yaw;
     if (moving) {
       s.walkPhase += dt * 9;
+    }
+    if (s.glb) {
+      animateGlbCharacter(
+        s.glb,
+        dt,
+        moving,
+        s.walkPhase,
+        s.attackCd > 1.05,
+        false,
+        this.elapsed + s.laneOffset,
+      );
+      return;
+    }
+    if (moving) {
       const sw = Math.sin(s.walkPhase) * 0.55;
       s.rig.leftLeg.rotation.x = sw;
       s.rig.rightLeg.rotation.x = -sw;
@@ -3320,7 +3838,7 @@ export class AetherisEngine {
         this.fxLight.position.set(p.x, p.y, p.z);
       }
 
-      const groundY = groundHeightAt(p.x, p.z);
+      const groundY = this.groundY(p.x, p.z);
       let hit = p.life <= 0 || p.y <= groundY + 0.15;
 
       if (!hit) {
@@ -3361,8 +3879,8 @@ export class AetherisEngine {
               }
             }
           }
-          // Check enemy Control Cores when Core War is active
-          if (!hit && this.coreWar.phase === 'active') {
+          // Check enemy Control Cores when Core War is active in Crag Basin
+          if (!hit && this.currentMap === 'crag_mine' && this.coreWar.phase === 'active') {
             (['iron', 'terra', 'astral'] as FactionId[]).forEach((cf) => {
               if (hit || cf === this.playerFaction || this.coreWar.cores[cf].destroyed) return;
               const c = this.coreWar.cores[cf];
@@ -3410,7 +3928,7 @@ export class AetherisEngine {
               }
             }
           }
-          if (!hit && this.coreWar.phase === 'active') {
+          if (!hit && this.currentMap === 'crag_mine' && this.coreWar.phase === 'active') {
             (['iron', 'terra', 'astral'] as FactionId[]).forEach((cf) => {
               if (hit || cf === p.faction || this.coreWar.cores[cf].destroyed) return;
               const c = this.coreWar.cores[cf];
@@ -3463,7 +3981,7 @@ export class AetherisEngine {
         this.damageSoldier(s, damage, true, isCrit, ptType);
       }
     }
-    if (this.coreWar.phase === 'active') {
+    if (this.currentMap === 'crag_mine' && this.coreWar.phase === 'active') {
       (['iron', 'terra', 'astral'] as FactionId[]).forEach((cf) => {
         if (cf === this.playerFaction || this.coreWar.cores[cf].destroyed) return;
         const c = this.coreWar.cores[cf];
@@ -3487,7 +4005,7 @@ export class AetherisEngine {
       soundEngine.playHit(isCrit || amount > 50);
       this.addDamagePop(
         m.x,
-        groundHeightAt(m.x, m.z) + 2.1,
+        this.groundY(m.x, m.z) + 2.1,
         m.z,
         isCrit ? `${amount}!` : `${amount}`,
         isCrit ? '#fbbf24' : '#f8fafc',
@@ -3501,7 +4019,7 @@ export class AetherisEngine {
       m.koTimer = 0.4;
       m.respawnTimer = 18;
       m.rig.telegraphRing.visible = false;
-      this.spawnParticleBurst(m.x, groundHeightAt(m.x, m.z) + 1.2, m.z, 0xa3e635, 16, 5.5);
+      this.spawnParticleBurst(m.x, this.groundY(m.x, m.z) + 1.2, m.z, 0xa3e635, 16, 5.5);
       if (byPlayer) {
         this.hitstop = 0.045;
         this.camTrauma = Math.min(1, this.camTrauma + 0.25);
@@ -3556,7 +4074,7 @@ export class AetherisEngine {
       soundEngine.playHit(isCrit);
       this.addDamagePop(
         s.x,
-        groundHeightAt(s.x, s.z) + 2.2,
+        this.groundY(s.x, s.z) + 2.2,
         s.z,
         isCrit ? `${amount}!` : `${amount}`,
         isCrit ? '#fbbf24' : '#e2e8f0',
@@ -3578,7 +4096,7 @@ export class AetherisEngine {
       }
       this.spawnParticleBurst(
         s.x,
-        groundHeightAt(s.x, s.z) + 1.2,
+        this.groundY(s.x, s.z) + 1.2,
         s.z,
         FACTION_CONFIGS[s.faction].emissiveNum,
         14,
@@ -3614,7 +4132,7 @@ export class AetherisEngine {
       soundEngine.playHit(true);
       this.addDamagePop(
         core.x,
-        groundHeightAt(core.x, core.z) + 4.8,
+        this.groundY(core.x, core.z) + 4.8,
         core.z,
         `-${amount}`,
         '#38bdf8',
@@ -3632,7 +4150,7 @@ export class AetherisEngine {
 
     if (core.hp <= 0) {
       core.destroyed = true;
-      const cy = groundHeightAt(core.x, core.z);
+      const cy = this.groundY(core.x, core.z);
       this.spawnShockwave(core.x, cy + 0.5, core.z, FACTION_CONFIGS[faction].emissiveNum, 12, 0.7);
       this.spawnParticleBurst(core.x, cy + 3.5, core.z, FACTION_CONFIGS[faction].emissiveNum, 32, 8);
       soundEngine.playWarHorn();
@@ -3665,6 +4183,7 @@ export class AetherisEngine {
     const cfg = FACTION_CONFIGS[this.playerFaction];
     const cls = this.classId ? CLASS_CONFIGS[this.classId] : null;
     const aTier = getWeaponTier(this.armorLevel);
+    const armorStats = getEquippedArmorTotals(this.equippedArmor, this.playerFaction);
     const rank = getMilitaryRank(this.cpt);
     const accDef = (this.equippedRing?.defFlat ?? 0) + (this.equippedAmulet?.defFlat ?? 0);
     const promoMult = this.promoted ? 1.15 : 1.0;
@@ -3673,6 +4192,7 @@ export class AetherisEngine {
         (cls?.bonusDefense ?? 0) +
         this.level * 1.8 +
         this.pt.defense * 2.1 +
+        armorStats.totalDef +
         aTier.armorDefenseBonus +
         accDef) *
       (1 + rank.defBonusPct) *
@@ -3688,7 +4208,7 @@ export class AetherisEngine {
       this.mechShield = Math.max(0, this.mechShield - reduced);
       this.addDamagePop(
         this.px,
-        groundHeightAt(this.px, this.pz) + 3.4,
+        this.groundY(this.px, this.pz) + 3.4,
         this.pz,
         `-${reduced} Perisai`,
         '#facc15',
@@ -3697,7 +4217,7 @@ export class AetherisEngine {
         this.mechActive = false;
         this.battleMechRig.root.visible = false;
         this.playerRig.root.visible = true;
-        this.spawnParticleBurst(this.px, groundHeightAt(this.px, this.pz) + 2, this.pz, 0xfacc15, 22, 6);
+        this.spawnParticleBurst(this.px, this.groundY(this.px, this.pz) + 2, this.pz, 0xfacc15, 22, 6);
         this.addLog('Perisai Battle Mech hancur! Pilot keluar secara darurat.', 'warning');
       }
       return;
@@ -3706,7 +4226,7 @@ export class AetherisEngine {
     this.hp = Math.max(0, this.hp - reduced);
     this.addDamagePop(
       this.px,
-      groundHeightAt(this.px, this.pz) + 2.3,
+      this.groundY(this.px, this.pz) + 2.3,
       this.pz,
       `-${reduced}`,
       '#fb7185',
@@ -3731,10 +4251,12 @@ export class AetherisEngine {
     const cfg = FACTION_CONFIGS[this.playerFaction];
     const cls = this.classId ? CLASS_CONFIGS[this.classId] : null;
     const aTier = getWeaponTier(this.armorLevel);
+    const armorStats = getEquippedArmorTotals(this.equippedArmor, this.playerFaction);
     const promoMult = this.promoted ? 1.15 : 1.0;
     this.maxHp = Math.round(
       (cfg.baseStats.maxHp +
         (cls?.bonusHp ?? 0) +
+        armorStats.totalHp +
         aTier.armorHpBonus +
         (this.level - 1) * 28 +
         (this.pt.defense - 1) * 12) *
@@ -3743,6 +4265,7 @@ export class AetherisEngine {
     this.maxEnergy = Math.round(
       (cfg.baseStats.maxEnergy +
         (cls?.bonusEnergy ?? 0) +
+        armorStats.totalEnergy +
         (this.level - 1) * 12 +
         (this.pt.force - 1) * 8) *
         promoMult,
@@ -3780,7 +4303,7 @@ export class AetherisEngine {
     if (res.leveledUp) {
       this.recomputeMaxVitals(true);
       soundEngine.playUpgradeResult(true);
-      const py = groundHeightAt(this.px, this.pz);
+      const py = this.groundY(this.px, this.pz);
       this.spawnShockwave(this.px, py + 0.2, this.pz, 0x38bdf8, 6, 0.55);
       this.spawnParticleBurst(this.px, py + 1.5, this.pz, 0xfacc15, 26, 6.5);
       this.addLog(`NAIK LEVEL! Sekarang Level ${this.level}. HP & Energi pulih penuh!`, 'reward');
@@ -3899,7 +4422,7 @@ export class AetherisEngine {
         });
       }
     }
-    if (this.coreWar.phase === 'active') {
+    if (this.currentMap === 'crag_mine' && this.coreWar.phase === 'active') {
       (['iron', 'terra', 'astral'] as FactionId[]).forEach((cf) => {
         if (cf === this.playerFaction || this.coreWar.cores[cf].destroyed) return;
         const c = this.coreWar.cores[cf];
@@ -3960,7 +4483,7 @@ export class AetherisEngine {
     let bestId: string | null = null;
     let bestScore = Infinity;
     for (const c of candidates) {
-      _v3A.set(c.x, groundHeightAt(c.x, c.z) + (c.isBoss ? 2.4 : 1.2), c.z);
+      _v3A.set(c.x, this.groundY(c.x, c.z) + (c.isBoss ? 2.4 : 1.2), c.z);
       const distToRay = ray.distanceToPoint(_v3A);
       const pickRadius = c.radius + 1.35;
       if (distToRay < pickRadius && distToRay < bestScore) {
@@ -3982,7 +4505,7 @@ export class AetherisEngine {
       return;
     }
     this.targetReticle.root.visible = true;
-    const y = groundHeightAt(locked.x, locked.z);
+    const y = this.groundY(locked.x, locked.z);
     this.targetReticle.root.position.set(locked.x, y, locked.z);
     this.targetReticle.root.scale.setScalar(locked.radius);
     this.targetReticle.chevrons.rotation.y += dt * 1.9;
@@ -4021,7 +4544,7 @@ export class AetherisEngine {
         best = { x: s.x, z: s.z, defense: 10 };
       }
     }
-    if (this.coreWar.phase === 'active') {
+    if (this.currentMap === 'crag_mine' && this.coreWar.phase === 'active') {
       (['iron', 'terra', 'astral'] as FactionId[]).forEach((cf) => {
         if (cf === this.playerFaction || this.coreWar.cores[cf].destroyed) return;
         const c = this.coreWar.cores[cf];
@@ -4036,7 +4559,21 @@ export class AetherisEngine {
   }
 
   private updateProximityInteraction(): void {
-    // 0. Check 3D Loot Capsule drops
+    // 0. Check Edge Dimensional Portals
+    for (const pv of this.portalVisuals) {
+      if (Math.hypot(pv.def.x - this.px, pv.def.z - this.pz) < 8.5) {
+        this.nearby = {
+          kind: 'portal',
+          id: pv.def.id,
+          label: pv.def.label,
+          sublabel: 'Tekan [E] atau masuk gerbang untuk berpindah map',
+          targetMap: pv.def.targetMap,
+        };
+        return;
+      }
+    }
+
+    // 1. Check 3D Loot Capsule drops
     for (const drop of this.lootDrops) {
       if (Math.hypot(drop.x - this.px, drop.z - this.pz) < 5.0) {
         this.nearby = {
@@ -4049,8 +4586,8 @@ export class AetherisEngine {
       }
     }
 
-    // 1. Check Core Orb pickup
-    if (this.coreWar.orbActive && !this.coreWar.orbCarrierId) {
+    // 2. Check Core Orb pickup (Crag Basin only)
+    if (this.currentMap === 'crag_mine' && this.coreWar.orbActive && !this.coreWar.orbCarrierId) {
       if (Math.hypot(this.coreWar.orbX - this.px, this.coreWar.orbZ - this.pz) < 4.5) {
         this.nearby = {
           kind: 'orb',
@@ -4062,20 +4599,20 @@ export class AetherisEngine {
       }
     }
 
-    // 2. Check Central Altar delivery
-    if (this.coreWar.orbActive && this.coreWar.orbCarrierId === 'player') {
+    // 3. Check Central Altar delivery (Crag Basin only)
+    if (this.currentMap === 'crag_mine' && this.coreWar.orbActive && this.coreWar.orbCarrierId === 'player') {
       if (Math.hypot(this.px, this.pz) < 7.5) {
         this.nearby = {
           kind: 'altar',
           id: 'central_altar',
           label: 'Serahkan Core Orb di Altar Tengah',
-          sublabel: 'Menangkan Core War untuk faksimu',
+          sublabel: 'Menangkan Perang Inti untuk bangsamu',
         };
         return;
       }
     }
 
-    // 3. Check Base NPCs (friendly faction base)
+    // 4. Check Base NPCs (friendly faction base)
     for (const npc of this.npcs) {
       if (npc.faction !== this.playerFaction) continue;
       if (Math.hypot(npc.x - this.px, npc.z - this.pz) < 4.8) {
@@ -4091,7 +4628,7 @@ export class AetherisEngine {
       }
     }
 
-    // 4. Check Mineable Prime Ore Veins
+    // 5. Check Mineable Prime Ore Veins
     for (const vein of this.oreVeins) {
       if (vein.depleted) continue;
       if (Math.hypot(vein.x - this.px, vein.z - this.pz) < 4.6) {
@@ -4111,7 +4648,7 @@ export class AetherisEngine {
   // --- Camera, Particles, Shockwaves, Damage Pops ---
 
   private updatePlayingCamera(dt: number): void {
-    const py = groundHeightAt(this.px, this.pz);
+    const py = this.groundY(this.px, this.pz);
     const lookY = py + (this.mechActive ? 2.75 : 1.8);
     const k = 1 - Math.exp(-9.5 * dt);
 
@@ -4124,7 +4661,7 @@ export class AetherisEngine {
     const desiredPosX = this.camCurrentLook.x + Math.sin(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
     const desiredPosZ = this.camCurrentLook.z + Math.cos(this.camYaw) * Math.cos(this.camPitch) * this.camDistance;
     // Terrain-clearance guard so low RF-Online horizon angles never clip underground
-    const minTerrainY = groundHeightAt(desiredPosX, desiredPosZ) + 1.15;
+    const minTerrainY = this.groundY(desiredPosX, desiredPosZ) + 1.15;
     const desiredPosY = Math.max(
       this.camCurrentLook.y + Math.sin(this.camPitch) * this.camDistance,
       minTerrainY,
@@ -4143,8 +4680,8 @@ export class AetherisEngine {
     this.camera.lookAt(this.camCurrentLook);
 
     // Anchor sci-fi sky dome & ringed planet around camera XZ so they remain infinitely distant
-    if (this.animatedBaseParts.skyGroup) {
-      this.animatedBaseParts.skyGroup.position.set(this.camera.position.x, 0, this.camera.position.z);
+    if (this.skyGroup) {
+      this.skyGroup.position.set(this.camera.position.x, 0, this.camera.position.z);
     }
 
     // Keep shadow frustum centered around player for crisp shadows everywhere
@@ -4300,6 +4837,7 @@ export class AetherisEngine {
   private persistNow(): void {
     saveProgress({
       faction: this.playerFaction,
+      currentMap: this.currentMap,
       classId: this.classId,
       promoted: this.promoted,
       level: this.level,
@@ -4309,6 +4847,7 @@ export class AetherisEngine {
       cpt: this.cpt,
       inventory: this.inventory,
       equippedWeaponId: this.equippedWeaponId,
+      equippedArmor: this.equippedArmor,
       weaponLevel: this.weaponLevel,
       armorLevel: this.armorLevel,
       equippedRing: this.equippedRing,
@@ -4335,21 +4874,34 @@ export class AetherisEngine {
 
   private emitHudSnapshot(): void {
     const cfg = FACTION_CONFIGS[this.playerFaction];
-    const region = getRegionAt(this.px, this.pz);
+    const mapCfg = MAP_CONFIGS[this.currentMap];
+    const isCrag = this.currentMap === 'crag_mine';
+    const region = getRegionAt(this.px, this.pz, this.currentMap);
     const regionNames: Record<typeof region, string> = {
-      iron_bastion: 'Iron Bastion',
-      terra_citadel: 'Terra Citadel',
-      astral_sanctuary: 'Astral Sanctuary',
-      mid_wilds: 'Lembah Cartella',
-      crag_basin: 'Crag Basin',
+      iron_bastion: 'Markas Iron Bastion',
+      terra_citadel: 'Markas Terra Citadel',
+      astral_sanctuary: 'Markas Astral Sanctuary',
+      mid_wilds:
+        this.currentMap === 'iron_hq'
+          ? 'Lembah Basalt'
+          : this.currentMap === 'terra_hq'
+            ? 'Ngarai Federasi'
+            : this.currentMap === 'astral_hq'
+              ? 'Lembah Kristal Aether'
+              : 'Lingkar Luar Crag Basin',
+      crag_basin: 'Kawah Tambang Crag Basin',
     };
 
-    // Build minimap entities
+    // Build minimap entities for the active map
     const minimapEntities: MinimapEntity[] = [
-      { x: 0, z: 0, kind: 'altar' },
-      ...this.npcs
-        .filter((n) => n.faction === this.playerFaction)
-        .map((n) => ({ x: n.x, z: n.z, kind: 'npc' as const, faction: n.faction })),
+      ...getPortalsForMap(this.currentMap).map((p) => ({
+        x: p.x,
+        z: p.z,
+        kind: 'portal' as const,
+        label: p.shortLabel,
+        accentHex: p.accentHex,
+      })),
+      ...this.npcs.map((n) => ({ x: n.x, z: n.z, kind: 'npc' as const, faction: n.faction })),
       ...this.oreVeins.map((v) => ({
         x: v.x,
         z: v.z,
@@ -4362,16 +4914,29 @@ export class AetherisEngine {
       ...this.soldiers
         .filter((s) => s.alive)
         .map((s) => ({ x: s.x, z: s.z, kind: 'soldier' as const, faction: s.faction })),
-      ...(['iron', 'terra', 'astral'] as FactionId[])
-        .filter((f) => !this.coreWar.cores[f].destroyed)
-        .map((f) => ({
-          x: this.coreWar.cores[f].x,
-          z: this.coreWar.cores[f].z,
-          kind: 'core' as const,
-          faction: f,
-        })),
-      { x: 0, z: 0, kind: 'keeper' as const, faction: this.coreWar.winnerFaction ?? undefined },
     ];
+    if (isCrag) {
+      minimapEntities.push({ x: 0, z: 0, kind: 'altar' });
+      minimapEntities.push({
+        x: 0,
+        z: 0,
+        kind: 'keeper',
+        faction: this.coreWar.winnerFaction ?? undefined,
+      });
+      (['iron', 'terra', 'astral'] as FactionId[])
+        .filter((f) => !this.coreWar.cores[f].destroyed)
+        .forEach((f) => {
+          minimapEntities.push({
+            x: this.coreWar.cores[f].x,
+            z: this.coreWar.cores[f].z,
+            kind: 'core',
+            faction: f,
+          });
+        });
+      if (this.coreWar.orbActive) {
+        minimapEntities.push({ x: this.coreWar.orbX, z: this.coreWar.orbZ, kind: 'orb' });
+      }
+    }
     for (const pb of this.pitBosses) {
       if (pb.alive) {
         minimapEntities.push({ x: pb.x, z: pb.z, kind: 'pit_boss' });
@@ -4380,17 +4945,30 @@ export class AetherisEngine {
     for (const drop of this.lootDrops) {
       minimapEntities.push({ x: drop.x, z: drop.z, kind: 'loot' });
     }
-    if (this.coreWar.orbActive) {
-      minimapEntities.push({ x: this.coreWar.orbX, z: this.coreWar.orbZ, kind: 'orb' });
-    }
 
-    // Build 3D projected labels (nearby NPCs, damaged/close mutants, Pit Bosses, Loot Capsules, Aetherstone Keeper, Control Cores)
+    // Build 3D projected labels
     const labels: ProjectedLabel[] = [];
     if (this.screenState === 'playing') {
+      // Edge Portal Gate floating labels (visible up to 78m away so players spot portals easily!)
+      for (const pv of this.portalVisuals) {
+        const dp = Math.hypot(pv.def.x - this.px, pv.def.z - this.pz);
+        if (dp > 78) continue;
+        const scr = this.projectToScreen(pv.def.x, this.groundY(pv.def.x, pv.def.z) + 11.4, pv.def.z);
+        if (scr) {
+          labels.push({
+            id: `portal_${pv.def.id}`,
+            x: scr.x,
+            y: scr.y,
+            name: `PORTAL → ${pv.def.shortLabel.toUpperCase()}`,
+            sublabel: `${pv.def.directionLabel} · ${Math.round(dp)}m`,
+            color: pv.def.accentHex,
+            isBossOrCore: true,
+          });
+        }
+      }
       for (const npc of this.npcs) {
-        if (npc.faction !== this.playerFaction) continue;
-        if (Math.hypot(npc.x - this.px, npc.z - this.pz) > 26) continue;
-        const scr = this.projectToScreen(npc.x, groundHeightAt(npc.x, npc.z) + 3.4, npc.z);
+        if (Math.hypot(npc.x - this.px, npc.z - this.pz) > 28) continue;
+        const scr = this.projectToScreen(npc.x, this.groundY(npc.x, npc.z) + 3.4, npc.z);
         if (scr) {
           labels.push({
             id: npc.id,
@@ -4411,7 +4989,7 @@ export class AetherisEngine {
       }
       for (const drop of this.lootDrops) {
         if (Math.hypot(drop.x - this.px, drop.z - this.pz) > 26) continue;
-        const scr = this.projectToScreen(drop.x, groundHeightAt(drop.x, drop.z) + 2.3, drop.z);
+        const scr = this.projectToScreen(drop.x, this.groundY(drop.x, drop.z) + 2.3, drop.z);
         if (scr) {
           labels.push({
             id: drop.id,
@@ -4424,8 +5002,8 @@ export class AetherisEngine {
         }
       }
       for (const pb of this.pitBosses) {
-        if (!pb.alive || Math.hypot(pb.x - this.px, pb.z - this.pz) >= 42) continue;
-        const scr = this.projectToScreen(pb.x, groundHeightAt(pb.x, pb.z) + 5.6, pb.z);
+        if (!pb.alive || Math.hypot(pb.x - this.px, pb.z - this.pz) >= 48) continue;
+        const scr = this.projectToScreen(pb.x, this.groundY(pb.x, pb.z) + 5.6, pb.z);
         if (scr) {
           labels.push({
             id: `pit_boss_${pb.id}`,
@@ -4439,8 +5017,8 @@ export class AetherisEngine {
           });
         }
       }
-      if (Math.hypot(this.px, this.pz) < 44) {
-        const scr = this.projectToScreen(0, groundHeightAt(0, 0) + 9.8, 0);
+      if (isCrag && Math.hypot(this.px, this.pz) < 48) {
+        const scr = this.projectToScreen(0, this.groundY(0, 0) + 9.8, 0);
         if (scr) {
           const owner = this.coreWar.winnerFaction;
           labels.push({
@@ -4456,8 +5034,8 @@ export class AetherisEngine {
       }
       for (const m of this.mutants) {
         if (!m.alive) continue;
-        if (Math.hypot(m.x - this.px, m.z - this.pz) > 24) continue;
-        const scr = this.projectToScreen(m.x, groundHeightAt(m.x, m.z) + (m.archetype === 'brute' ? 3.2 : 2.1), m.z);
+        if (Math.hypot(m.x - this.px, m.z - this.pz) > 26) continue;
+        const scr = this.projectToScreen(m.x, this.groundY(m.x, m.z) + (m.archetype === 'brute' ? 3.2 : 2.1), m.z);
         if (scr) {
           labels.push({
             id: m.id,
@@ -4469,23 +5047,25 @@ export class AetherisEngine {
           });
         }
       }
-      (['iron', 'terra', 'astral'] as FactionId[]).forEach((f) => {
-        const c = this.coreWar.cores[f];
-        if (c.destroyed || Math.hypot(c.x - this.px, c.z - this.pz) > 36) return;
-        const scr = this.projectToScreen(c.x, groundHeightAt(c.x, c.z) + 6.4, c.z);
-        if (scr) {
-          labels.push({
-            id: `core_${f}`,
-            x: scr.x,
-            y: scr.y,
-            name: `Core ${FACTION_CONFIGS[f].name}`,
-            sublabel: this.coreWar.phase === 'active' ? 'Rentan!' : 'Terlindungi',
-            hpRatio: c.hp / c.maxHp,
-            color: FACTION_CONFIGS[f].accentHex,
-            isBossOrCore: true,
-          });
-        }
-      });
+      if (isCrag) {
+        (['iron', 'terra', 'astral'] as FactionId[]).forEach((f) => {
+          const c = this.coreWar.cores[f];
+          if (c.destroyed || Math.hypot(c.x - this.px, c.z - this.pz) > 42) return;
+          const scr = this.projectToScreen(c.x, this.groundY(c.x, c.z) + 6.4, c.z);
+          if (scr) {
+            labels.push({
+              id: `core_${f}`,
+              x: scr.x,
+              y: scr.y,
+              name: `Core ${FACTION_CONFIGS[f].name}`,
+              sublabel: this.coreWar.phase === 'active' ? 'Rentan!' : 'Terlindungi',
+              hpRatio: c.hp / c.maxHp,
+              color: FACTION_CONFIGS[f].accentHex,
+              isBossOrCore: true,
+            });
+          }
+        });
+      }
     }
 
     const damageNumbers: FloatingDamageNumber[] = [];
@@ -4523,6 +5103,8 @@ export class AetherisEngine {
       faction: this.playerFaction,
       classId: this.classId,
       promoted: this.promoted,
+      currentMap: this.currentMap,
+      currentMapName: mapCfg.shortName,
       region,
       regionName: regionNames[region],
       level: this.level,
@@ -4538,9 +5120,11 @@ export class AetherisEngine {
       inventory: {
         ...this.inventory,
         weapons: [...this.inventory.weapons],
+        armors: [...this.inventory.armors],
         accessories: [...this.inventory.accessories],
       },
       equippedWeaponId: this.equippedWeaponId,
+      equippedArmor: { ...this.equippedArmor },
       weaponLevel: this.weaponLevel,
       armorLevel: this.armorLevel,
       equippedRing: this.equippedRing,
@@ -4591,6 +5175,7 @@ export class AetherisEngine {
           classId: this.classId,
           promoted: this.promoted,
           armorLevel: this.armorLevel,
+          equippedArmor: this.equippedArmor,
           cpt: this.cpt,
           equippedWeaponId: this.equippedWeaponId,
           equippedRing: this.equippedRing,

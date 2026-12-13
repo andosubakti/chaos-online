@@ -1,13 +1,20 @@
 import type {
   AccessoryItem,
+  ArmorItem,
+  ArmorSlot,
+  ArmorTier,
   ClassConfig,
   ClassId,
   CoreWarState,
+  EquippedArmorSet,
   FactionConfig,
   FactionId,
   InventoryState,
+  MapConfig,
+  MapId,
   MilitaryRank,
   PersistedProgress,
+  PortalDef,
   PtStats,
   PtType,
   PtXp,
@@ -17,8 +24,8 @@ import type {
   WeaponUpgradeTier,
 } from './types';
 
-export const WORLD_PLAYABLE_RADIUS = 96;
-export const WORLD_TERRAIN_SIZE = 320;
+export const WORLD_PLAYABLE_RADIUS = 148;
+export const WORLD_TERRAIN_SIZE = 420;
 export const CORE_WAR_INTERVAL_SEC = 180; // 3 minutes cycle
 export const CORE_WAR_INITIAL_COUNTDOWN_SEC = 75;
 export const CORE_WAR_DURATION_SEC = 90;
@@ -28,24 +35,269 @@ export const CORE_WAR_BUFF_DURATION_SEC = 75;
 export const JOB_SELECT_LEVEL = 3; // Pilih Job Pertama (1st Job Change)
 export const JOB_PROMOTE_LEVEL = 5; // Promosi Kelas Elit (2nd Job Promotion)
 
+export const MAP_ORDER: MapId[] = ['iron_hq', 'terra_hq', 'astral_hq', 'crag_mine'];
+
+// Base plaza positions on each faction's own spacious HQ map
 export const BASE_POSITIONS: Record<FactionId, { x: number; z: number }> = {
-  iron: { x: -58, z: -44 },
-  terra: { x: 58, z: -44 },
-  astral: { x: 0, z: 68 },
+  iron: { x: 0, z: 42 },
+  terra: { x: 0, z: 42 },
+  astral: { x: 0, z: 44 },
 };
 
+// Spacious Control Core positions inside Crag Basin (crag_mine)
 export const CORE_POSITIONS: Record<FactionId, { x: number; z: number }> = {
-  iron: { x: -14, z: -10 },
-  terra: { x: 14, z: -10 },
-  astral: { x: 0, z: 16 },
+  iron: { x: -30, z: -22 },
+  terra: { x: 30, z: -22 },
+  astral: { x: 0, z: 36 },
 };
+
+export const MAP_CONFIGS: Record<MapId, MapConfig> = {
+  iron_hq: {
+    id: 'iron_hq',
+    name: 'Sektor Besi — Markas Iron Dominion',
+    shortName: 'Sektor Besi',
+    subtitle: 'Wilayah Kekaisaran Cyborg · Zona Aman & Lembah Perburuan',
+    ownerFaction: 'iron',
+    isWarzone: false,
+    hasMining: false,
+    bgHex: 0x0f1520,
+    fogHex: 0x101724,
+    fogDensity: 0.0044,
+    accentHex: '#f97316',
+    hqPos: { x: 0, z: 42 },
+    defaultSpawn: { x: 0, z: 32, yaw: Math.PI },
+    description:
+      'Benteng baja raksasa Iron Dominion dikelilingi lembah vulkanik basalt. Kumpulkan XP & PT dari mutant sekitar, tempa perlengkapan, lalu masuki Portal Utara menuju Tambang Crag Basin.',
+    portals: [
+      {
+        id: 'iron_to_crag',
+        label: 'Portal → Crag Basin (Tambang & Perang Inti)',
+        shortLabel: 'Crag Basin',
+        directionLabel: 'Utara',
+        x: 0,
+        z: -124,
+        targetMap: 'crag_mine',
+        accentHex: '#22d3ee',
+        colorNum: 0x22d3ee,
+      },
+      {
+        id: 'iron_to_terra',
+        label: 'Portal → Dataran Federasi (Terra Union)',
+        shortLabel: 'Markas Terra',
+        directionLabel: 'Timur',
+        x: 122,
+        z: -12,
+        targetMap: 'terra_hq',
+        accentHex: '#eab308',
+        colorNum: 0xfacc15,
+      },
+      {
+        id: 'iron_to_astral',
+        label: 'Portal → Lembah Aether (Astral Order)',
+        shortLabel: 'Markas Astral',
+        directionLabel: 'Barat Daya',
+        x: -110,
+        z: 68,
+        targetMap: 'astral_hq',
+        accentHex: '#a855f7',
+        colorNum: 0xa855f7,
+      },
+    ],
+  },
+  terra_hq: {
+    id: 'terra_hq',
+    name: 'Dataran Federasi — Markas Terra Union',
+    shortName: 'Dataran Federasi',
+    subtitle: 'Wilayah Federasi Manusia · Zona Aman & Ngarai Perbatasan',
+    ownerFaction: 'terra',
+    isWarzone: false,
+    hasMining: false,
+    bgHex: 0x141421,
+    fogHex: 0x161524,
+    fogDensity: 0.0044,
+    accentHex: '#eab308',
+    hqPos: { x: 0, z: 42 },
+    defaultSpawn: { x: 0, z: 32, yaw: Math.PI },
+    description:
+      'Pusat komando Terra Citadel dan hanggar Battle Mech MAU di dataran senja berbatu. Latih kekuatanmu di ngarai perbatasan, lalu lintasi Portal Utara menuju Kawah Crag Basin.',
+    portals: [
+      {
+        id: 'terra_to_crag',
+        label: 'Portal → Crag Basin (Tambang & Perang Inti)',
+        shortLabel: 'Crag Basin',
+        directionLabel: 'Utara',
+        x: 0,
+        z: -124,
+        targetMap: 'crag_mine',
+        accentHex: '#22d3ee',
+        colorNum: 0x22d3ee,
+      },
+      {
+        id: 'terra_to_iron',
+        label: 'Portal → Sektor Besi (Iron Dominion)',
+        shortLabel: 'Markas Iron',
+        directionLabel: 'Barat',
+        x: -122,
+        z: -12,
+        targetMap: 'iron_hq',
+        accentHex: '#f97316',
+        colorNum: 0xf97316,
+      },
+      {
+        id: 'terra_to_astral',
+        label: 'Portal → Lembah Aether (Astral Order)',
+        shortLabel: 'Markas Astral',
+        directionLabel: 'Tenggara',
+        x: 110,
+        z: 68,
+        targetMap: 'astral_hq',
+        accentHex: '#a855f7',
+        colorNum: 0xa855f7,
+      },
+    ],
+  },
+  astral_hq: {
+    id: 'astral_hq',
+    name: 'Lembah Aether — Markas Astral Order',
+    shortName: 'Lembah Aether',
+    subtitle: 'Wilayah Manusia Sihir · Zona Aman & Lembah Kristal',
+    ownerFaction: 'astral',
+    isWarzone: false,
+    hasMining: false,
+    bgHex: 0x110f24,
+    fogHex: 0x131129,
+    fogDensity: 0.0044,
+    accentHex: '#22d3ee',
+    hqPos: { x: 0, z: 44 },
+    defaultSpawn: { x: 0, z: 34, yaw: Math.PI },
+    description:
+      'Tempat suci Astral Sanctuary yang dikelilingi pilar kristal melayang dan lembah kabut Aether. Asah energi Force-mu sebelum menyeberangi Portal Utara ke medan tempur Crag Basin.',
+    portals: [
+      {
+        id: 'astral_to_crag',
+        label: 'Portal → Crag Basin (Tambang & Perang Inti)',
+        shortLabel: 'Crag Basin',
+        directionLabel: 'Utara',
+        x: 0,
+        z: -124,
+        targetMap: 'crag_mine',
+        accentHex: '#22d3ee',
+        colorNum: 0x22d3ee,
+      },
+      {
+        id: 'astral_to_iron',
+        label: 'Portal → Sektor Besi (Iron Dominion)',
+        shortLabel: 'Markas Iron',
+        directionLabel: 'Barat Laut',
+        x: -114,
+        z: -48,
+        targetMap: 'iron_hq',
+        accentHex: '#f97316',
+        colorNum: 0xf97316,
+      },
+      {
+        id: 'astral_to_terra',
+        label: 'Portal → Dataran Federasi (Terra Union)',
+        shortLabel: 'Markas Terra',
+        directionLabel: 'Timur Laut',
+        x: 114,
+        z: -48,
+        targetMap: 'terra_hq',
+        accentHex: '#eab308',
+        colorNum: 0xfacc15,
+      },
+    ],
+  },
+  crag_mine: {
+    id: 'crag_mine',
+    name: 'Crag Basin — Zona Tambang & Perang Inti',
+    shortName: 'Crag Basin',
+    subtitle: 'Medan Pertempuran Utama · Tambang Prime Ore, 3 Control Core & Pit Boss',
+    ownerFaction: null,
+    isWarzone: true,
+    hasMining: true,
+    bgHex: 0x0d1526,
+    fogHex: 0x0f1728,
+    fogDensity: 0.004,
+    accentHex: '#38bdf8',
+    defaultSpawn: { x: 0, z: 68, yaw: Math.PI },
+    description:
+      'Kawah tambang kristal raksasa tempat 3 bangsa bertempur memperebutkan Prime Ore, menghancurkan Control Core lawan, memburu Pit Boss Belpheron & Kalliana, dan menguasai Penjaga Aetherstone.',
+    portals: [
+      {
+        id: 'crag_to_iron',
+        label: 'Portal → Sektor Besi (Markas Iron Dominion)',
+        shortLabel: 'Markas Iron',
+        directionLabel: 'Barat Laut',
+        x: -108,
+        z: -74,
+        targetMap: 'iron_hq',
+        accentHex: '#f97316',
+        colorNum: 0xf97316,
+      },
+      {
+        id: 'crag_to_terra',
+        label: 'Portal → Dataran Federasi (Markas Terra Union)',
+        shortLabel: 'Markas Terra',
+        directionLabel: 'Timur Laut',
+        x: 108,
+        z: -74,
+        targetMap: 'terra_hq',
+        accentHex: '#eab308',
+        colorNum: 0xfacc15,
+      },
+      {
+        id: 'crag_to_astral',
+        label: 'Portal → Lembah Aether (Markas Astral Order)',
+        shortLabel: 'Markas Astral',
+        directionLabel: 'Selatan',
+        x: 0,
+        z: 124,
+        targetMap: 'astral_hq',
+        accentHex: '#22d3ee',
+        colorNum: 0x22d3ee,
+      },
+    ],
+  },
+};
+
+export function getHomeMapForFaction(faction: FactionId): MapId {
+  if (faction === 'iron') return 'iron_hq';
+  if (faction === 'terra') return 'terra_hq';
+  return 'astral_hq';
+}
+
+export function getPortalsForMap(mapId: MapId): PortalDef[] {
+  return MAP_CONFIGS[mapId].portals;
+}
+
+export function getPortalArrivalPose(
+  targetMapId: MapId,
+  fromMapId?: MapId,
+): { x: number; z: number; yaw: number } {
+  const cfg = MAP_CONFIGS[targetMapId];
+  if (fromMapId) {
+    const returnPortal = cfg.portals.find((p) => p.targetMap === fromMapId);
+    if (returnPortal) {
+      const dist = Math.hypot(returnPortal.x, returnPortal.z) || 1;
+      const inwardX = -returnPortal.x / dist;
+      const inwardZ = -returnPortal.z / dist;
+      return {
+        x: returnPortal.x + inwardX * 21,
+        z: returnPortal.z + inwardZ * 21,
+        yaw: Math.atan2(inwardX, inwardZ),
+      };
+    }
+  }
+  return { ...cfg.defaultSpawn };
+}
 
 export const REGION_NAMES: Record<RegionId, string> = {
-  iron_bastion: 'Iron Bastion (Markas Barat Laut)',
-  terra_citadel: 'Terra Citadel (Markas Timur Laut)',
-  astral_sanctuary: 'Astral Sanctuary (Markas Selatan)',
-  mid_wilds: 'Lembah Cartella (Zona Perburuan)',
-  crag_basin: 'Crag Basin (Kawah Tambang & Perang Inti)',
+  iron_bastion: 'Iron Bastion (Zona Aman)',
+  terra_citadel: 'Terra Citadel (Zona Aman)',
+  astral_sanctuary: 'Astral Sanctuary (Zona Aman)',
+  mid_wilds: 'Lembah Perburuan',
+  crag_basin: 'Kawah Tambang Crag Basin',
 };
 
 export const AETHERIS_LORE_CHAPTERS: Array<{ title: string; body: string }> = [
@@ -281,6 +533,382 @@ export function getStarterWeaponIds(faction: FactionId): string[] {
     return ['sword_aether_blade', 'gun_rail_mk2', 'axe_titan_cleaver'];
   }
   return ['staff_aether_crystal', 'bow_shadow_recurve', 'sword_aether_blade'];
+}
+
+// --- Authentic 5-Slot Tiered Armor Equipment System (Lv.1 Rekrut -> Lv.3 Intense -> Lv.5 Archon Elit) ---
+export const ARMOR_SLOTS: ArmorSlot[] = ['helm', 'upper', 'lower', 'gloves', 'boots'];
+
+export const ARMOR_SLOT_LABELS: Record<ArmorSlot, string> = {
+  helm: 'Helm',
+  upper: 'Atasan',
+  lower: 'Bawahan',
+  gloves: 'Tangan',
+  boots: 'Sepatu',
+};
+
+interface FactionArmorSeries {
+  setName: string;
+  tierLabel: string;
+  rarity: 'normal' | 'intense' | 'relic';
+  minLevel: number;
+  accentHex: string;
+  desc: string;
+  pieces: Record<ArmorSlot, string>;
+  baseDef: Record<ArmorSlot, number>;
+  baseHp: Record<ArmorSlot, number>;
+  baseEnergy: Record<ArmorSlot, number>;
+  basePrice: Record<ArmorSlot, number>;
+}
+
+const FACTION_ARMOR_SERIES: Record<FactionId, Record<ArmorTier, FactionArmorSeries>> = {
+  iron: {
+    1: {
+      setName: 'Rangka Rekrut Mk-I',
+      tierLabel: 'Lv.1 Rekrut',
+      rarity: 'normal',
+      minLevel: 1,
+      accentHex: '#94a3b8',
+      desc: 'Lapisan rangka besi standar rekrut Iron Dominion. Ringan dan tahan benturan dasar.',
+      pieces: {
+        helm: 'Visor Rekrut Mk-I',
+        upper: 'Pelat Dada Rekrut Mk-I',
+        lower: 'Rangka Pinggul Rekrut Mk-I',
+        gloves: 'Sarung Baja Rekrut Mk-I',
+        boots: 'Sepatu Piston Rekrut Mk-I',
+      },
+      baseDef: { helm: 2, upper: 4, lower: 3, gloves: 2, boots: 2 },
+      baseHp: { helm: 10, upper: 24, lower: 16, gloves: 8, boots: 8 },
+      baseEnergy: { helm: 0, upper: 0, lower: 0, gloves: 0, boots: 0 },
+      basePrice: { helm: 65, upper: 90, lower: 80, gloves: 60, boots: 60 },
+    },
+    2: {
+      setName: 'Baja Vanguard Mk-III',
+      tierLabel: 'Lv.3 Intense',
+      rarity: 'intense',
+      minLevel: 3,
+      accentHex: '#f59e0b',
+      desc: 'Tipe-B Intense: Zirah titanium tempur ber-reaktor dada & bahu baja berlapis energi.',
+      pieces: {
+        helm: 'Helm Vanguard Mk-III',
+        upper: 'Zirah Reaktor Vanguard',
+        lower: 'Pelindung Kaki Vanguard',
+        gloves: 'Gauntlet Hidrolik Vanguard',
+        boots: 'Greaves Baja Vanguard',
+      },
+      baseDef: { helm: 6, upper: 12, lower: 9, gloves: 5, boots: 5 },
+      baseHp: { helm: 35, upper: 75, lower: 50, gloves: 28, boots: 28 },
+      baseEnergy: { helm: 4, upper: 10, lower: 6, gloves: 4, boots: 4 },
+      basePrice: { helm: 190, upper: 270, lower: 230, gloves: 175, boots: 175 },
+    },
+    3: {
+      setName: 'Archon Exo-Titan Mk-VII',
+      tierLabel: 'Lv.5 Relik Archon',
+      rarity: 'relic',
+      minLevel: 5,
+      accentHex: '#f97316',
+      desc: 'Zirah Puncak Iron Dominion: Rangka krom-titanium bermahkota visor plasma, bahu pylon & pendorong ganda.',
+      pieces: {
+        helm: 'Mahkota Cyborg Archon Mk-VII',
+        upper: 'Exo-Core Archon Mk-VII',
+        lower: 'Rangka Titan Archon Mk-VII',
+        gloves: 'Cakar Plasma Archon Mk-VII',
+        boots: 'Pendorong Titan Archon Mk-VII',
+      },
+      baseDef: { helm: 13, upper: 24, lower: 18, gloves: 11, boots: 11 },
+      baseHp: { helm: 80, upper: 165, lower: 115, gloves: 65, boots: 65 },
+      baseEnergy: { helm: 10, upper: 22, lower: 14, gloves: 8, boots: 8 },
+      basePrice: { helm: 420, upper: 580, lower: 490, gloves: 380, boots: 380 },
+    },
+  },
+  terra: {
+    1: {
+      setName: 'Seragam Kadet Federasi',
+      tierLabel: 'Lv.1 Rekrut',
+      rarity: 'normal',
+      minLevel: 1,
+      accentHex: '#94a3b8',
+      desc: 'Seragam lapangan taktis standar rekrut Terra Union. Nyaman dan fleksibel di medan tempur.',
+      pieces: {
+        helm: 'Headset Kadet Terra',
+        upper: 'Jaket Kadet Federasi',
+        lower: 'Celana Taktis Kadet',
+        gloves: 'Sarung Kulit Kadet',
+        boots: 'Sepatu Lapangan Kadet',
+      },
+      baseDef: { helm: 2, upper: 3, lower: 3, gloves: 1, boots: 2 },
+      baseHp: { helm: 8, upper: 20, lower: 14, gloves: 8, boots: 8 },
+      baseEnergy: { helm: 2, upper: 6, lower: 4, gloves: 2, boots: 2 },
+      basePrice: { helm: 65, upper: 90, lower: 80, gloves: 60, boots: 60 },
+    },
+    2: {
+      setName: 'Zirah Kapten Federasi',
+      tierLabel: 'Lv.3 Intense',
+      rarity: 'intense',
+      minLevel: 3,
+      accentHex: '#eab308',
+      desc: 'Tipe-B Intense: Jaket pilot lapis kuningan dengan jetpack ion & pelindung tempur taktis.',
+      pieces: {
+        helm: 'Headset Taktis Kapten',
+        upper: 'Jaket Pilot Kapten Terra',
+        lower: 'Celana Baja Kapten Terra',
+        gloves: 'Bracer Taktis Kapten',
+        boots: 'Boots Tempur Kapten',
+      },
+      baseDef: { helm: 5, upper: 10, lower: 8, gloves: 5, boots: 5 },
+      baseHp: { helm: 30, upper: 65, lower: 45, gloves: 24, boots: 24 },
+      baseEnergy: { helm: 6, upper: 14, lower: 8, gloves: 5, boots: 5 },
+      basePrice: { helm: 190, upper: 270, lower: 230, gloves: 175, boots: 175 },
+    },
+    3: {
+      setName: 'Legiun Emas Federasi',
+      tierLabel: 'Lv.5 Relik Archon',
+      rarity: 'relic',
+      minLevel: 5,
+      accentHex: '#facc15',
+      desc: 'Zirah Puncak Terra Union: Armor Komandan berlapis emas-putih, visor holografik & sayap pendorong ion.',
+      pieces: {
+        helm: 'Visor Holo Legiun Emas',
+        upper: 'Zirah Sayap Legiun Emas',
+        lower: 'Pelindung Kaki Legiun Emas',
+        gloves: 'Gauntlet Emas Federasi',
+        boots: 'Greaves Ion Legiun Emas',
+      },
+      baseDef: { helm: 11, upper: 21, lower: 16, gloves: 10, boots: 10 },
+      baseHp: { helm: 70, upper: 145, lower: 100, gloves: 55, boots: 55 },
+      baseEnergy: { helm: 14, upper: 30, lower: 18, gloves: 10, boots: 10 },
+      basePrice: { helm: 420, upper: 580, lower: 490, gloves: 380, boots: 380 },
+    },
+  },
+  astral: {
+    1: {
+      setName: 'Jubah Murid Aether',
+      tierLabel: 'Lv.1 Rekrut',
+      rarity: 'normal',
+      minLevel: 1,
+      accentHex: '#94a3b8',
+      desc: 'Jubah tenun dasar bagi murid sihir Astral Order. Membantu menjaga aliran energi Force.',
+      pieces: {
+        helm: 'Ikat Dahi Murid Aether',
+        upper: 'Tunik Murid Aether',
+        lower: 'Rok Tenun Murid Aether',
+        gloves: 'Gelang Kain Murid',
+        boots: 'Sepatu Kain Murid',
+      },
+      baseDef: { helm: 1, upper: 3, lower: 2, gloves: 1, boots: 1 },
+      baseHp: { helm: 6, upper: 16, lower: 12, gloves: 6, boots: 6 },
+      baseEnergy: { helm: 5, upper: 12, lower: 8, gloves: 5, boots: 5 },
+      basePrice: { helm: 65, upper: 90, lower: 80, gloves: 60, boots: 60 },
+    },
+    2: {
+      setName: 'Jubah Pendeta Isara',
+      tierLabel: 'Lv.3 Intense',
+      rarity: 'intense',
+      minLevel: 3,
+      accentHex: '#c084fc',
+      desc: 'Tipe-B Intense: Jubah penyihir violet bersulam emas dengan kerah tinggi & jubah panjang.',
+      pieces: {
+        helm: 'Diadem Pendeta Isara',
+        upper: 'Mantel Penyihir Isara',
+        lower: 'Jubah Bawah Isara',
+        gloves: 'Manset Rune Isara',
+        boots: 'Sepatu Aether Isara',
+      },
+      baseDef: { helm: 4, upper: 9, lower: 7, gloves: 4, boots: 4 },
+      baseHp: { helm: 24, upper: 52, lower: 36, gloves: 20, boots: 20 },
+      baseEnergy: { helm: 12, upper: 26, lower: 18, gloves: 10, boots: 10 },
+      basePrice: { helm: 190, upper: 270, lower: 230, gloves: 175, boots: 175 },
+    },
+    3: {
+      setName: 'Archon Surgawi Aether',
+      tierLabel: 'Lv.5 Relik Archon',
+      rarity: 'relic',
+      minLevel: 5,
+      accentHex: '#22d3ee',
+      desc: 'Regalia Puncak Astral Order: Mahkota kristal Archon, sayap cahaya bintang & lingkaran halo rune ganda.',
+      pieces: {
+        helm: 'Mahkota Kristal Archon',
+        upper: 'Jubah Agung Surgawi Aether',
+        lower: 'Rok Bintang Archon Aether',
+        gloves: 'Manset Suci Archon Aether',
+        boots: 'Sepatu Cahaya Archon',
+      },
+      baseDef: { helm: 10, upper: 18, lower: 14, gloves: 9, boots: 9 },
+      baseHp: { helm: 58, upper: 120, lower: 85, gloves: 48, boots: 48 },
+      baseEnergy: { helm: 24, upper: 52, lower: 34, gloves: 20, boots: 20 },
+      basePrice: { helm: 420, upper: 580, lower: 490, gloves: 380, boots: 380 },
+    },
+  },
+};
+
+function buildArmorCatalog(): Record<string, ArmorItem> {
+  const catalog: Record<string, ArmorItem> = {};
+  const factions: FactionId[] = ['iron', 'terra', 'astral'];
+  const tiers: ArmorTier[] = [1, 2, 3];
+  for (const faction of factions) {
+    for (const tier of tiers) {
+      const series = FACTION_ARMOR_SERIES[faction][tier];
+      for (const slot of ARMOR_SLOTS) {
+        const id = `armor_${faction}_t${tier}_${slot}`;
+        catalog[id] = {
+          id,
+          name: series.pieces[slot],
+          faction,
+          slot,
+          slotLabel: ARMOR_SLOT_LABELS[slot],
+          tier,
+          tierLabel: series.tierLabel,
+          rarity: series.rarity,
+          minLevel: series.minLevel,
+          defBonus: series.baseDef[slot],
+          hpBonus: series.baseHp[slot],
+          energyBonus: series.baseEnergy[slot],
+          price: series.basePrice[slot],
+          desc: `${series.setName} — ${series.desc}`,
+          accentHex: series.accentHex,
+        };
+      }
+    }
+  }
+  return catalog;
+}
+
+export const ARMOR_CATALOG: Record<string, ArmorItem> = buildArmorCatalog();
+
+export function getArmorId(faction: FactionId, tier: ArmorTier, slot: ArmorSlot): string {
+  return `armor_${faction}_t${tier}_${slot}`;
+}
+
+export function getArmorById(
+  id: string | null | undefined,
+  faction: FactionId,
+  slot: ArmorSlot,
+): ArmorItem {
+  if (id && ARMOR_CATALOG[id] && ARMOR_CATALOG[id].faction === faction && ARMOR_CATALOG[id].slot === slot) {
+    return ARMOR_CATALOG[id];
+  }
+  return ARMOR_CATALOG[getArmorId(faction, 1, slot)];
+}
+
+export function getStarterArmorSet(faction: FactionId, tier: ArmorTier = 1): EquippedArmorSet {
+  return {
+    helm: getArmorId(faction, tier, 'helm'),
+    upper: getArmorId(faction, tier, 'upper'),
+    lower: getArmorId(faction, tier, 'lower'),
+    gloves: getArmorId(faction, tier, 'gloves'),
+    boots: getArmorId(faction, tier, 'boots'),
+  };
+}
+
+export function getStarterArmorIds(faction: FactionId, tier: ArmorTier = 1): string[] {
+  return ARMOR_SLOTS.map((slot) => getArmorId(faction, tier, slot));
+}
+
+export function getArmorsForFaction(faction: FactionId): ArmorItem[] {
+  return Object.values(ARMOR_CATALOG).filter((a) => a.faction === faction);
+}
+
+export function normalizeEquippedArmor(
+  raw: Partial<EquippedArmorSet> | undefined,
+  faction: FactionId,
+): EquippedArmorSet {
+  const starter = getStarterArmorSet(faction, 1);
+  if (!raw) return starter;
+  return {
+    helm: getArmorById(raw.helm, faction, 'helm').id,
+    upper: getArmorById(raw.upper, faction, 'upper').id,
+    lower: getArmorById(raw.lower, faction, 'lower').id,
+    gloves: getArmorById(raw.gloves, faction, 'gloves').id,
+    boots: getArmorById(raw.boots, faction, 'boots').id,
+  };
+}
+
+export function getEquippedArmorTierMap(
+  equipped: EquippedArmorSet,
+  faction: FactionId,
+): Record<ArmorSlot, ArmorTier> {
+  return {
+    helm: getArmorById(equipped.helm, faction, 'helm').tier,
+    upper: getArmorById(equipped.upper, faction, 'upper').tier,
+    lower: getArmorById(equipped.lower, faction, 'lower').tier,
+    gloves: getArmorById(equipped.gloves, faction, 'gloves').tier,
+    boots: getArmorById(equipped.boots, faction, 'boots').tier,
+  };
+}
+
+export function getEquippedArmorTotals(
+  equipped: EquippedArmorSet,
+  faction: FactionId,
+): {
+  totalDef: number;
+  totalHp: number;
+  totalEnergy: number;
+  fullSetTier: ArmorTier | null;
+  setBonusLabel: string | null;
+} {
+  let totalDef = 0;
+  let totalHp = 0;
+  let totalEnergy = 0;
+  const tiers: ArmorTier[] = [];
+  for (const slot of ARMOR_SLOTS) {
+    const item = getArmorById(equipped[slot], faction, slot);
+    totalDef += item.defBonus;
+    totalHp += item.hpBonus;
+    totalEnergy += item.energyBonus;
+    tiers.push(item.tier);
+  }
+  const minTier = Math.min(...tiers) as ArmorTier;
+  let fullSetTier: ArmorTier | null = null;
+  let setBonusLabel: string | null = null;
+  if (minTier === 3) {
+    fullSetTier = 3;
+    totalDef = Math.round(totalDef * 1.3);
+    totalHp += 160;
+    totalEnergy += 40;
+    setBonusLabel = 'Bonus Set 5/5 Archon (+30% DEF, +160 HP, +40 FP)';
+  } else if (minTier === 2) {
+    fullSetTier = 2;
+    totalDef = Math.round(totalDef * 1.15);
+    totalHp += 60;
+    setBonusLabel = 'Bonus Set 5/5 Intense (+15% DEF, +60 HP)';
+  }
+  return { totalDef, totalHp, totalEnergy, fullSetTier, setBonusLabel };
+}
+
+export function buyArmorFromShop(
+  inventory: InventoryState,
+  armorId: string,
+  faction: FactionId,
+): { ok: boolean; inventory: InventoryState; message: string } {
+  const armor = ARMOR_CATALOG[armorId];
+  if (!armor) {
+    return { ok: false, inventory, message: 'Zirah tidak ditemukan di katalog.' };
+  }
+  if (armor.faction !== faction) {
+    return {
+      ok: false,
+      inventory,
+      message: `${armor.name} khusus untuk bangsa ${FACTION_CONFIGS[armor.faction].name}.`,
+    };
+  }
+  if (inventory.armors.includes(armorId)) {
+    return { ok: false, inventory, message: `${armor.name} sudah ada di dalam Inventory.` };
+  }
+  if (inventory.credits < armor.price) {
+    return {
+      ok: false,
+      inventory,
+      message: `Mata uang tidak cukup! Butuh ${armor.price} untuk membeli ${armor.name}.`,
+    };
+  }
+  return {
+    ok: true,
+    inventory: {
+      ...inventory,
+      credits: inventory.credits - armor.price,
+      armors: [...inventory.armors, armorId],
+    },
+    message: `Membeli ${armor.name} (-${armor.price})! Buka Inventory [I] untuk memasangnya.`,
+  };
 }
 
 export const CLASS_CONFIGS: Record<ClassId, ClassConfig> = {
@@ -545,6 +1173,7 @@ export function createDefaultInventory(faction: FactionId = 'iron'): InventorySt
     stabilizers: 1,
     lootCores: 0,
     weapons: getStarterWeaponIds(faction),
+    armors: getStarterArmorIds(faction, 1),
     accessories: [],
   };
 }
@@ -560,6 +1189,11 @@ export function normalizeInventory(
     ? raw.weapons.filter((id) => Boolean(WEAPON_CATALOG[id]))
     : [];
   const weapons = rawWeapons.length > 0 ? rawWeapons : starterWeapons;
+  const starterArmors = getStarterArmorIds(faction, 1);
+  const rawArmors = Array.isArray(raw.armors)
+    ? raw.armors.filter((id) => Boolean(ARMOR_CATALOG[id]) && ARMOR_CATALOG[id].faction === faction)
+    : [];
+  const armorSet = new Set<string>([...starterArmors, ...rawArmors]);
   return {
     primeOre: raw.primeOre ?? def.primeOre,
     batuTempa: raw.batuTempa ?? def.batuTempa,
@@ -570,6 +1204,7 @@ export function normalizeInventory(
     stabilizers: raw.stabilizers ?? def.stabilizers,
     lootCores: raw.lootCores ?? def.lootCores,
     weapons,
+    armors: Array.from(armorSet),
     accessories: Array.isArray(raw.accessories) ? raw.accessories : [],
   };
 }
@@ -598,8 +1233,8 @@ export const FACTION_CONFIGS: Record<FactionId, FactionConfig> = {
     secondaryHex: '#64748b',
     colorNum: 0x3b4859,
     emissiveNum: 0xf97316,
-    spawnPos: { x: -48, z: -35 },
-    spawnFacing: Math.atan2(48, 35),
+    spawnPos: { x: 0, z: 32 },
+    spawnFacing: Math.PI,
     defaultClassId: 'iron_striker',
     starterWeaponId: 'gun_rail_mk2',
     baseStats: {
@@ -655,8 +1290,8 @@ export const FACTION_CONFIGS: Record<FactionId, FactionConfig> = {
     secondaryHex: '#b45309',
     colorNum: 0x9a6b32,
     emissiveNum: 0xfacc15,
-    spawnPos: { x: 48, z: -35 },
-    spawnFacing: Math.atan2(-48, 35),
+    spawnPos: { x: 0, z: 32 },
+    spawnFacing: Math.PI,
     defaultClassId: 'terra_driver',
     starterWeaponId: 'sword_aether_blade',
     baseStats: {
@@ -712,7 +1347,7 @@ export const FACTION_CONFIGS: Record<FactionId, FactionConfig> = {
     secondaryHex: '#e879f9',
     colorNum: 0x312e59,
     emissiveNum: 0x22d3ee,
-    spawnPos: { x: 0, z: 55 },
+    spawnPos: { x: 0, z: 34 },
     spawnFacing: Math.PI,
     defaultClassId: 'astral_grazier',
     starterWeaponId: 'staff_aether_crystal',
@@ -891,71 +1526,94 @@ export function distanceToSegment2D(
   return Math.hypot(px - cx, pz - cz);
 }
 
-export function roadFactorAt(x: number, z: number): number {
-  const dIron = distanceToSegment2D(x, z, BASE_POSITIONS.iron.x, BASE_POSITIONS.iron.z, 0, 0);
-  const dTerra = distanceToSegment2D(x, z, BASE_POSITIONS.terra.x, BASE_POSITIONS.terra.z, 0, 0);
-  const dAstral = distanceToSegment2D(x, z, BASE_POSITIONS.astral.x, BASE_POSITIONS.astral.z, 0, 0);
-  const minD = Math.min(dIron, dTerra, dAstral);
-  if (minD >= 6.5) return 0;
-  if (minD <= 3.0) return 1;
-  return 1 - (minD - 3.0) / 3.5;
+export function roadFactorAt(x: number, z: number, mapId: MapId = 'crag_mine'): number {
+  const cfg = MAP_CONFIGS[mapId];
+  const hubX = cfg.hqPos ? cfg.hqPos.x : 0;
+  const hubZ = cfg.hqPos ? cfg.hqPos.z : 0;
+
+  let minD = Infinity;
+  for (const p of cfg.portals) {
+    const d = distanceToSegment2D(x, z, hubX, hubZ, p.x, p.z);
+    if (d < minD) minD = d;
+  }
+  if (minD >= 7.8) return 0;
+  if (minD <= 3.6) return 1;
+  return 1 - (minD - 3.6) / 4.2;
 }
 
-export function groundHeightAt(x: number, z: number): number {
+export function groundHeightAt(x: number, z: number, mapId: MapId = 'crag_mine'): number {
   const r = Math.hypot(x, z);
+  const cfg = MAP_CONFIGS[mapId];
 
+  const seedShift =
+    mapId === 'iron_hq' ? 1.1 : mapId === 'terra_hq' ? 2.4 : mapId === 'astral_hq' ? 3.8 : 0;
   const wave =
-    Math.sin(x * 0.055) * Math.cos(z * 0.055) * 2.1 +
-    Math.sin(x * 0.12 + z * 0.08) * 0.75 +
-    Math.cos(x * 0.03 - z * 0.04) * 1.2;
+    Math.sin(x * 0.042 + seedShift) * Math.cos(z * 0.042 - seedShift) * 2.5 +
+    Math.sin(x * 0.095 + z * 0.07) * 0.9 +
+    Math.cos(x * 0.024 - z * 0.032 + seedShift) * 1.4;
 
   let h = wave;
 
-  if (r < 34) {
-    const craterT = Math.min(1, r / 24);
-    const craterFloor = -2.2 * (1 - craterT * craterT);
-    const rimBump = Math.exp(-Math.pow((r - 27) / 4.2, 2)) * 3.1;
-    h = h * 0.25 + craterFloor + rimBump;
+  if (mapId === 'crag_mine') {
+    // Huge central Crag Basin volcanic mining crater (radius ~46)
+    if (r < 54) {
+      const craterT = Math.min(1, r / 40);
+      const craterFloor = -3.2 * (1 - craterT * craterT);
+      const rimBump = Math.exp(-Math.pow((r - 45) / 5.8, 2)) * 3.8;
+      h = h * 0.24 + craterFloor + rimBump;
+    }
   }
 
-  const road = roadFactorAt(x, z);
+  // Smooth elevated highways radiating to every edge portal
+  const road = roadFactorAt(x, z, mapId);
   if (road > 0) {
-    const targetRoadH = r < 24 ? -1.4 * (1 - (r / 24) * (r / 24)) : 0.4;
-    h = h * (1 - road * 0.78) + targetRoadH * (road * 0.78);
+    const targetRoadH =
+      mapId === 'crag_mine' && r < 40
+        ? -2.2 * (1 - (r / 40) * (r / 40))
+        : 0.6;
+    h = h * (1 - road * 0.8) + targetRoadH * (road * 0.8);
   }
 
-  const dIron = Math.hypot(x - BASE_POSITIONS.iron.x, z - BASE_POSITIONS.iron.z);
-  const dTerra = Math.hypot(x - BASE_POSITIONS.terra.x, z - BASE_POSITIONS.terra.z);
-  const dAstral = Math.hypot(x - BASE_POSITIONS.astral.x, z - BASE_POSITIONS.astral.z);
-  const minBaseD = Math.min(dIron, dTerra, dAstral);
-  if (minBaseD < 24) {
-    const blend = minBaseD <= 15 ? 1 : 1 - (minBaseD - 15) / 9;
-    const smooth = blend * blend * (3 - 2 * blend);
-    h = h * (1 - smooth) + 2.2 * smooth;
+  // Flatten HQ plaza plateau on faction HQ maps
+  if (cfg.hqPos) {
+    const dHq = Math.hypot(x - cfg.hqPos.x, z - cfg.hqPos.z);
+    if (dHq < 30) {
+      const blend = dHq <= 20 ? 1 : 1 - (dHq - 20) / 10;
+      const smooth = blend * blend * (3 - 2 * blend);
+      h = h * (1 - smooth) + 2.2 * smooth;
+    }
   }
 
+  // Flatten Portal Gate landings at every map edge so gates sit flush & walkable
+  for (const p of cfg.portals) {
+    const dp = Math.hypot(x - p.x, z - p.z);
+    if (dp < 19) {
+      const blend = dp <= 11 ? 1 : 1 - (dp - 11) / 8;
+      const smooth = blend * blend * (3 - 2 * blend);
+      h = h * (1 - smooth) + 1.2 * smooth;
+    }
+  }
+
+  // Natural outer canyon ridge wall beyond playable radius
   if (r > WORLD_PLAYABLE_RADIUS - 6) {
-    const t = (r - (WORLD_PLAYABLE_RADIUS - 6)) / 26;
-    const ridgeNoise = 1 + 0.35 * Math.sin(Math.atan2(z, x) * 9 + r * 0.08);
-    h += Math.min(26, t * t * 18 * ridgeNoise);
+    const t = (r - (WORLD_PLAYABLE_RADIUS - 6)) / 30;
+    const ridgeNoise = 1 + 0.35 * Math.sin(Math.atan2(z, x) * 9 + r * 0.06 + seedShift);
+    h += Math.min(34, t * t * 22 * ridgeNoise);
   }
 
   return h;
 }
 
-export function getRegionAt(x: number, z: number): RegionId {
-  const r = Math.hypot(x, z);
-  if (r < 27) return 'crag_basin';
-
-  const dIron = Math.hypot(x - BASE_POSITIONS.iron.x, z - BASE_POSITIONS.iron.z);
-  if (dIron < 23) return 'iron_bastion';
-
-  const dTerra = Math.hypot(x - BASE_POSITIONS.terra.x, z - BASE_POSITIONS.terra.z);
-  if (dTerra < 23) return 'terra_citadel';
-
-  const dAstral = Math.hypot(x - BASE_POSITIONS.astral.x, z - BASE_POSITIONS.astral.z);
-  if (dAstral < 23) return 'astral_sanctuary';
-
+export function getRegionAt(x: number, z: number, mapId: MapId = 'crag_mine'): RegionId {
+  if (mapId === 'crag_mine') {
+    return Math.hypot(x, z) < 46 ? 'crag_basin' : 'mid_wilds';
+  }
+  const cfg = MAP_CONFIGS[mapId];
+  if (cfg.hqPos && Math.hypot(x - cfg.hqPos.x, z - cfg.hqPos.z) < 28) {
+    if (mapId === 'iron_hq') return 'iron_bastion';
+    if (mapId === 'terra_hq') return 'terra_citadel';
+    if (mapId === 'astral_hq') return 'astral_sanctuary';
+  }
   return 'mid_wilds';
 }
 
@@ -1025,6 +1683,7 @@ export function calculateCombatPower(
     classId?: ClassId | null;
     promoted?: boolean;
     armorLevel?: number;
+    equippedArmor?: EquippedArmorSet;
     cpt?: number;
     equippedWeaponId?: string;
     equippedRing?: AccessoryItem | null;
@@ -1036,6 +1695,10 @@ export function calculateCombatPower(
   const weapon = getWeaponById(opts?.equippedWeaponId, faction);
   const wTier = getWeaponTier(weaponLevel);
   const aTier = getWeaponTier(opts?.armorLevel ?? 0);
+  const armorStats = getEquippedArmorTotals(
+    opts?.equippedArmor ?? getStarterArmorSet(faction, 1),
+    faction,
+  );
   const rank = getMilitaryRank(opts?.cpt ?? 0);
   const accAtkPct = (opts?.equippedRing?.atkPct ?? 0) + (opts?.equippedAmulet?.atkPct ?? 0);
   const accDef = (opts?.equippedRing?.defFlat ?? 0) + (opts?.equippedAmulet?.defFlat ?? 0);
@@ -1052,6 +1715,7 @@ export function calculateCombatPower(
       (cls?.bonusDefense ?? 0) +
       level * 1.8 +
       pt.defense * 1.9 +
+      armorStats.totalDef +
       aTier.armorDefenseBonus +
       accDef) *
     (1 + rank.defBonusPct) *

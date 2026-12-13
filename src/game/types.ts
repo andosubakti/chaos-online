@@ -13,12 +13,44 @@ export type ClassId =
 
 export type WeaponType = 'sword' | 'axe' | 'spear' | 'gun' | 'bow' | 'launcher' | 'staff';
 
+export type MapId = 'iron_hq' | 'terra_hq' | 'astral_hq' | 'crag_mine';
+
 export type RegionId =
   | 'iron_bastion'
   | 'terra_citadel'
   | 'astral_sanctuary'
   | 'mid_wilds'
   | 'crag_basin';
+
+export interface PortalDef {
+  id: string;
+  label: string;
+  shortLabel: string;
+  directionLabel: string;
+  x: number;
+  z: number;
+  targetMap: MapId;
+  accentHex: string;
+  colorNum: number;
+}
+
+export interface MapConfig {
+  id: MapId;
+  name: string;
+  shortName: string;
+  subtitle: string;
+  ownerFaction: FactionId | null;
+  isWarzone: boolean;
+  hasMining: boolean;
+  bgHex: number;
+  fogHex: number;
+  fogDensity: number;
+  accentHex: string;
+  hqPos?: { x: number; z: number };
+  defaultSpawn: { x: number; z: number; yaw: number };
+  portals: PortalDef[];
+  description: string;
+}
 
 export type GameScreenState = 'title' | 'playing' | 'paused' | 'gameover';
 
@@ -61,6 +93,30 @@ export interface WeaponItem {
   accentHex: string;
 }
 
+export type ArmorSlot = 'helm' | 'upper' | 'lower' | 'gloves' | 'boots';
+
+export type ArmorTier = 1 | 2 | 3;
+
+export interface ArmorItem {
+  id: string;
+  name: string;
+  faction: FactionId;
+  slot: ArmorSlot;
+  slotLabel: string;
+  tier: ArmorTier;
+  tierLabel: string;
+  rarity: 'normal' | 'intense' | 'relic';
+  minLevel: number;
+  defBonus: number;
+  hpBonus: number;
+  energyBonus: number;
+  price: number;
+  desc: string;
+  accentHex: string;
+}
+
+export type EquippedArmorSet = Record<ArmorSlot, string>;
+
 export interface AccessoryItem {
   id: string;
   name: string;
@@ -81,7 +137,8 @@ export interface InventoryState {
   fpPotions: number;
   stabilizers: number;
   lootCores: number; // Monster salvage cores sellable at Pedagang Logistik
-  weapons: string[]; // Owned WeaponItem IDs in RF Bag
+  weapons: string[]; // Owned WeaponItem IDs in Inventory
+  armors: string[]; // Owned ArmorItem IDs in Inventory
   accessories: AccessoryItem[];
 }
 
@@ -230,12 +287,13 @@ export interface CoreWarState {
 }
 
 export interface NearbyInteraction {
-  kind: 'npc' | 'ore' | 'orb' | 'altar' | 'loot';
+  kind: 'npc' | 'ore' | 'orb' | 'altar' | 'loot' | 'portal';
   id: string;
   label: string;
   sublabel: string;
   npcRole?: NpcRole;
   faction?: FactionId;
+  targetMap?: MapId;
 }
 
 export interface CombatLogEntry {
@@ -259,9 +317,12 @@ export interface MinimapEntity {
     | 'core'
     | 'orb'
     | 'altar'
-    | 'loot';
+    | 'loot'
+    | 'portal';
   faction?: FactionId;
   depleted?: boolean;
+  label?: string;
+  accentHex?: string;
 }
 
 export interface ProjectedLabel {
@@ -290,6 +351,8 @@ export interface HudSnapshot {
   faction: FactionId;
   classId: ClassId | null; // null at Lv.1-2 ("Rekrut"), chosen at Lv.3+
   promoted: boolean; // Elite job promotion at Lv.5+
+  currentMap: MapId;
+  currentMapName: string;
   region: RegionId;
   regionName: string;
   level: number;
@@ -304,6 +367,7 @@ export interface HudSnapshot {
   rank: MilitaryRank;
   inventory: InventoryState;
   equippedWeaponId: string;
+  equippedArmor: EquippedArmorSet;
   weaponLevel: number;
   armorLevel: number;
   equippedRing: AccessoryItem | null;
@@ -360,6 +424,7 @@ export interface PersistedProgress {
     credits: number;
   };
   equippedWeaponId?: string;
+  equippedArmor?: Partial<EquippedArmorSet>;
   weaponLevel: number;
   armorLevel?: number;
   equippedRing?: AccessoryItem | null;
@@ -367,4 +432,5 @@ export interface PersistedProgress {
   kills: number;
   oreMined: number;
   dominance: Record<FactionId, number>;
+  currentMap?: MapId;
 }

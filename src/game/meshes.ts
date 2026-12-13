@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import type { MaterialLibrary } from './materials';
 import {
-  BASE_POSITIONS,
+  getPortalsForMap,
   getRegionAt,
   groundHeightAt,
+  MAP_CONFIGS,
   roadFactorAt,
   WORLD_PLAYABLE_RADIUS,
   WORLD_TERRAIN_SIZE,
 } from './rules';
-import type { FactionId, MutantArchetype, NpcRole, WeaponType } from './types';
+import type { FactionId, MapId, MutantArchetype, NpcRole, PortalDef, WeaponType } from './types';
 
 export interface CharacterRig {
   root: THREE.Group;
@@ -149,48 +150,93 @@ export function createSciFiSky(scene: THREE.Scene): THREE.Group {
 }
 
 /**
- * Low-poly faceted sci-fi alien terrain for Planet Aetheris with glowing Crag Basin mineral seams.
+ * Low-poly faceted sci-fi alien terrain tailored per map biome with highways & portal clearings.
  */
-export function createTerrainMesh(mats: MaterialLibrary): THREE.Mesh {
-  const segs = 124;
+export function createTerrainMesh(mats: MaterialLibrary, mapId: MapId = 'crag_mine'): THREE.Mesh {
+  const segs = 140;
   const geo = new THREE.PlaneGeometry(WORLD_TERRAIN_SIZE, WORLD_TERRAIN_SIZE, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   const col = new THREE.Color();
+  const portals = getPortalsForMap(mapId);
 
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    const y = groundHeightAt(x, z);
+    const y = groundHeightAt(x, z, mapId);
     pos.setY(i, y);
 
     const r = Math.hypot(x, z);
-    const region = getRegionAt(x, z);
-    const road = roadFactorAt(x, z);
+    const region = getRegionAt(x, z, mapId);
+    const road = roadFactorAt(x, z, mapId);
+    const patch = 0.5 + 0.5 * Math.sin(x * 0.055) * Math.cos(z * 0.055);
 
-    if (r > WORLD_PLAYABLE_RADIUS - 4) {
-      col.setRGB(0.05, 0.065, 0.115);
-      if (y > 10) col.lerp(new THREE.Color(0x1e2c4a), Math.min(1, (y - 10) / 14));
-    } else if (region === 'crag_basin') {
-      const vein = Math.max(0, Math.sin(x * 0.28) * Math.cos(z * 0.28));
-      col.setRGB(0.06 + vein * 0.035, 0.08 + vein * 0.055, 0.145 + vein * 0.075);
-      if (r < 12) col.lerp(new THREE.Color(0x132645), 1 - r / 12);
-    } else if (region === 'iron_bastion') {
-      col.setRGB(0.085, 0.105, 0.155);
-    } else if (region === 'terra_citadel') {
-      col.setRGB(0.115, 0.105, 0.11);
-    } else if (region === 'astral_sanctuary') {
-      col.setRGB(0.085, 0.078, 0.175);
+    if (r > WORLD_PLAYABLE_RADIUS - 3) {
+      if (mapId === 'iron_hq') {
+        col.setRGB(0.065, 0.055, 0.072);
+        if (y > 9) col.lerp(new THREE.Color(0x3a2420), Math.min(1, (y - 9) / 14));
+      } else if (mapId === 'terra_hq') {
+        col.setRGB(0.085, 0.078, 0.082);
+        if (y > 9) col.lerp(new THREE.Color(0x40382e), Math.min(1, (y - 9) / 14));
+      } else if (mapId === 'astral_hq') {
+        col.setRGB(0.055, 0.048, 0.125);
+        if (y > 9) col.lerp(new THREE.Color(0x2a1f52), Math.min(1, (y - 9) / 14));
+      } else {
+        col.setRGB(0.048, 0.062, 0.11);
+        if (y > 9) col.lerp(new THREE.Color(0x1e2c4a), Math.min(1, (y - 9) / 14));
+      }
+    } else if (mapId === 'crag_mine') {
+      if (region === 'crag_basin') {
+        const vein = Math.max(0, Math.sin(x * 0.22) * Math.cos(z * 0.22));
+        col.setRGB(0.055 + vein * 0.038, 0.078 + vein * 0.06, 0.145 + vein * 0.085);
+        if (r < 14) col.lerp(new THREE.Color(0x132b4d), 1 - r / 14);
+      } else {
+        col.setRGB(0.055 + patch * 0.028, 0.075 + patch * 0.032, 0.125 + patch * 0.04);
+      }
+    } else if (mapId === 'iron_hq') {
+      if (region === 'iron_bastion') {
+        col.setRGB(0.11, 0.1, 0.125);
+      } else {
+        const ember = Math.max(0, Math.sin(x * 0.11 + z * 0.08));
+        col.setRGB(0.085 + patch * 0.035 + ember * 0.02, 0.072 + patch * 0.022, 0.092 + patch * 0.024);
+      }
+    } else if (mapId === 'terra_hq') {
+      if (region === 'terra_citadel') {
+        col.setRGB(0.125, 0.116, 0.112);
+      } else {
+        col.setRGB(0.1 + patch * 0.04, 0.095 + patch * 0.034, 0.092 + patch * 0.026);
+      }
     } else {
-      const patch = 0.5 + 0.5 * Math.sin(x * 0.08) * Math.cos(z * 0.08);
-      col.setRGB(0.058 + patch * 0.03, 0.082 + patch * 0.038, 0.132 + patch * 0.042);
+      // astral_hq
+      if (region === 'astral_sanctuary') {
+        col.setRGB(0.095, 0.085, 0.195);
+      } else {
+        const shimmer = Math.max(0, Math.sin(x * 0.14) * Math.cos(z * 0.14));
+        col.setRGB(0.068 + patch * 0.028 + shimmer * 0.02, 0.062 + patch * 0.034 + shimmer * 0.035, 0.145 + patch * 0.055);
+      }
     }
 
     // Crisp metallic-slate sci-fi highway corridor
-    if (road > 0 && r < WORLD_PLAYABLE_RADIUS - 12) {
-      col.lerp(new THREE.Color(0x212c42), road * 0.84);
+    if (road > 0 && r < WORLD_PLAYABLE_RADIUS - 10) {
+      const roadColor =
+        mapId === 'iron_hq'
+          ? 0x2c2430
+          : mapId === 'terra_hq'
+            ? 0x2f2d38
+            : mapId === 'astral_hq'
+              ? 0x22264a
+              : 0x212c42;
+      col.lerp(new THREE.Color(roadColor), road * 0.84);
+    }
+
+    // Luminous tint on portal clearing pads
+    for (const p of portals) {
+      const dp = Math.hypot(x - p.x, z - p.z);
+      if (dp < 11.5) {
+        col.lerp(new THREE.Color(p.colorNum), (1 - dp / 11.5) * 0.32);
+      }
     }
 
     colors[i * 3] = col.r;
@@ -212,7 +258,7 @@ export function createTerrainMesh(mats: MaterialLibrary): THREE.Mesh {
 
   const mesh = new THREE.Mesh(geo, terrainMat);
   mesh.receiveShadow = true;
-  mesh.name = 'planet_aetheris_terrain';
+  mesh.name = `planet_aetheris_terrain_${mapId}`;
   return mesh;
 }
 
@@ -252,381 +298,178 @@ function createGearGeometry(outerR: number, innerR: number, teeth: number, depth
 }
 
 /**
- * Adds futuristic illuminated road relay beacons along the 3 highways into Crag Basin.
+ * Monumental 3D Dimensional Warp Portal Gate placed at the edges of every map.
  */
-function addRoadEnergyPylons(scene: THREE.Scene, mats: MaterialLibrary): void {
-  const configs: Array<{ faction: FactionId; accent: THREE.Material }> = [
-    { faction: 'iron', accent: mats.ironAccent },
-    { faction: 'terra', accent: mats.terraAccent },
-    { faction: 'astral', accent: mats.astralCyanCrystal },
-  ];
+export function createPortalGateMesh(
+  portal: PortalDef,
+  mats: MaterialLibrary,
+  mapId: MapId,
+): {
+  root: THREE.Group;
+  vortexRing: THREE.Mesh;
+  innerDisc: THREE.Mesh;
+  beaconBeam: THREE.Mesh;
+} {
+  const root = new THREE.Group();
+  const py = groundHeightAt(portal.x, portal.z, mapId);
+  root.position.set(portal.x, py, portal.z);
+  // Orient portal face toward the center of the map
+  root.rotation.y = Math.atan2(-portal.x, -portal.z);
 
-  for (const cfg of configs) {
-    const base = BASE_POSITIONS[cfg.faction];
-    const len = Math.hypot(base.x, base.z);
-    const nx = -base.z / len;
-    const nz = base.x / len;
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: portal.colorNum,
+    emissive: portal.colorNum,
+    emissiveIntensity: 2.35,
+    roughness: 0.14,
+    metalness: 0.25,
+  });
 
-    for (const frac of [0.42, 0.64]) {
+  // Armored hexagonal landing dais
+  const dais = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.4, 0.48, 8), mats.ironArmorDark);
+  dais.position.y = 0.24;
+  dais.receiveShadow = true;
+  root.add(dais);
+
+  const floorRing = new THREE.Mesh(
+    new THREE.RingGeometry(4.2, 4.7, 32),
+    new THREE.MeshBasicMaterial({
+      color: portal.colorNum,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  floorRing.rotation.x = -Math.PI / 2;
+  floorRing.position.y = 0.52;
+  root.add(floorRing);
+
+  // Twin colossal dark sci-fi gate pylons
+  for (const side of [-1, 1]) {
+    const pylon = new THREE.Mesh(new THREE.BoxGeometry(1.35, 9.6, 1.85), mats.ironSteel);
+    pylon.position.set(side * 4.1, 4.8, 0);
+    pylon.rotation.z = side * 0.08;
+    pylon.castShadow = true;
+    root.add(pylon);
+
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.45, 7.6, 2.35), mats.ironArmorDark);
+    fin.position.set(side * 4.65, 4.4, 0);
+    root.add(fin);
+
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 7.4, 0.32), glowMat);
+    strip.position.set(side * 3.45, 4.7, 0.82);
+    root.add(strip);
+    const stripBack = strip.clone();
+    stripBack.position.z = -0.82;
+    root.add(stripBack);
+  }
+
+  // Crown arch bridge
+  const crown = new THREE.Mesh(new THREE.BoxGeometry(9.8, 1.25, 2.0), mats.ironArmorDark);
+  crown.position.set(0, 9.5, 0);
+  crown.castShadow = true;
+  root.add(crown);
+
+  const crownGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.92, 0), glowMat);
+  crownGem.position.set(0, 10.6, 0);
+  root.add(crownGem);
+
+  // Spinning outer vortex torus ring
+  const vortexRing = new THREE.Mesh(new THREE.TorusGeometry(3.35, 0.22, 10, 32), glowMat);
+  vortexRing.position.set(0, 4.75, 0);
+  root.add(vortexRing);
+
+  // Shimmering dimensional portal membrane
+  const innerDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(3.15, 28),
+    new THREE.MeshBasicMaterial({
+      color: portal.colorNum,
+      transparent: true,
+      opacity: 0.36,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  innerDisc.position.set(0, 4.75, 0);
+  root.add(innerDisc);
+
+  // Tall sky beacon beam starting above the arch crown so camera sightlines stay crystal-clear
+  const beaconBeam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.36, 0.72, 44, 10, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: portal.colorNum,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  beaconBeam.position.set(0, 33.5, 0);
+  root.add(beaconBeam);
+
+  return { root, vortexRing, innerDisc, beaconBeam };
+}
+
+/**
+ * Adds illuminated sci-fi road relay beacons along every highway connecting the map hub to its 3 edge portals.
+ */
+function addRoadEnergyPylons(parent: THREE.Object3D, mats: MaterialLibrary, mapId: MapId): void {
+  const cfg = MAP_CONFIGS[mapId];
+  const origin = cfg.hqPos ?? { x: 0, z: 0 };
+
+  for (const portal of cfg.portals) {
+    const dx = portal.x - origin.x;
+    const dz = portal.z - origin.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+
+    const emitterMat = new THREE.MeshStandardMaterial({
+      color: portal.colorNum,
+      emissive: portal.colorNum,
+      emissiveIntensity: 2.1,
+      roughness: 0.18,
+    });
+
+    for (const frac of [0.32, 0.56, 0.78]) {
       for (const side of [-1, 1]) {
-        const px = base.x * frac + nx * side * 4.8;
-        const pz = base.z * frac + nz * side * 4.8;
-        const py = groundHeightAt(px, pz);
+        const px = origin.x + dx * frac + nx * side * 5.2;
+        const pz = origin.z + dz * frac + nz * side * 5.2;
+        const py = groundHeightAt(px, pz, mapId);
 
         const pylon = new THREE.Group();
         pylon.position.set(px, py, pz);
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.32, 3.6, 6), mats.ironArmorDark);
-        post.position.y = 1.8;
-        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.3, 0.7), mats.ironSteel);
-        fin.position.set(0, 2.9, 0);
-        const emitter = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), cfg.accent);
-        emitter.position.y = 3.9;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 3.8, 6), mats.ironArmorDark);
+        post.position.y = 1.9;
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.35, 0.72), mats.ironSteel);
+        fin.position.set(0, 3.0, 0);
+        const emitter = new THREE.Mesh(new THREE.OctahedronGeometry(0.34, 0), emitterMat);
+        emitter.position.y = 4.15;
         pylon.add(post, fin, emitter);
-        scene.add(pylon);
+        parent.add(pylon);
       }
     }
   }
 }
 
 /**
- * Builds futuristic RF-Online styled Faction Bases (Iron Bastion, Terra Citadel, Astral Sanctuary)
- * + Crag Basin Orbital Mining Altar + Sky Beacon columns.
+ * Builds map-specific sci-fi architecture: either the faction's monumental HQ Fortress/Citadel/Sanctuary
+ * on HQ maps, or the Crag Basin Orbital Mining Altar + Forward War Outposts on crag_mine.
  */
 export function createWorldLandmarks(
-  scene: THREE.Scene,
+  parent: THREE.Object3D,
   mats: MaterialLibrary,
+  mapId: MapId,
 ): { animated: BaseAnimatedParts; altarBeaconMat: THREE.MeshStandardMaterial; altarRing: THREE.Mesh } {
-  const skyGroup = createSciFiSky(scene);
-  addRoadEnergyPylons(scene, mats);
+  addRoadEnergyPylons(parent, mats, mapId);
 
   const animated: BaseAnimatedParts = {
     turrets: [],
     gears: [],
     floatingCrystals: [],
-    skyGroup,
   };
 
-  // --- 1. NORTH-WEST BASE: IRON BASTION (Accretia Cyber-Fortress) ---
-  const ironPos = BASE_POSITIONS.iron;
-  const ironY = groundHeightAt(ironPos.x, ironPos.z);
-  const ironGroup = new THREE.Group();
-  ironGroup.position.set(ironPos.x, ironY, ironPos.z);
-
-  const ironDeck = new THREE.Mesh(new THREE.CylinderGeometry(15.2, 16.8, 0.55, 8), mats.terraDeck);
-  ironDeck.position.y = 0.22;
-  ironDeck.receiveShadow = true;
-  ironGroup.add(ironDeck);
-
-  // Towering angled Accretia-style Command Spire positioned on North flank so spawn camera corridor stays 100% open
-  const spireX = -1.2;
-  const spireZ = -10.4;
-  const spireBase = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 4.4, 9.5, 6), mats.ironSteel);
-  spireBase.position.set(spireX, 4.75, spireZ);
-  spireBase.castShadow = true;
-  spireBase.receiveShadow = true;
-  ironGroup.add(spireBase);
-
-  const spireFins = 4;
-  for (let i = 0; i < spireFins; i++) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4;
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.75, 13, 2.4), mats.ironArmorDark);
-    fin.position.set(spireX + Math.cos(a) * 3.2, 6.8, spireZ + Math.sin(a) * 3.2);
-    fin.rotation.y = -a;
-    fin.rotation.z = 0.12;
-    ironGroup.add(fin);
-  }
-
-  const spireUpper = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 2.4, 11, 6), mats.ironArmorDark);
-  spireUpper.position.set(spireX, 14.5, spireZ);
-  spireUpper.castShadow = true;
-  ironGroup.add(spireUpper);
-
-  const ironHoloRing = new THREE.Mesh(new THREE.TorusGeometry(3.8, 0.14, 8, 24), mats.ironAccent);
-  ironHoloRing.rotation.x = Math.PI * 0.42;
-  ironHoloRing.position.set(spireX, 16.5, spireZ);
-  ironGroup.add(ironHoloRing);
-  animated.floatingCrystals.push({ mesh: ironHoloRing, baseY: 16.5, phase: 0.4 });
-
-  const ironSkyBeam = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.28, 0.55, 36, 8, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xf97316,
-      transparent: true,
-      opacity: 0.24,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  ironSkyBeam.position.set(spireX, 28, spireZ);
-  ironGroup.add(ironSkyBeam);
-
-  // Sloped armored cyber-bastion perimeter walls with glowing energy slits
-  const wallAngles = [Math.PI * 0.68, Math.PI * 0.96, Math.PI * 1.24, Math.PI * 1.52, Math.PI * 1.8];
-  for (const ang of wallAngles) {
-    const wallGrp = new THREE.Group();
-    wallGrp.position.set(Math.cos(ang) * 13.6, 0, Math.sin(ang) * 13.6);
-    wallGrp.rotation.y = -ang + Math.PI / 2;
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(6.4, 3.4, 1.35), mats.ironSteel);
-    wall.position.y = 1.7;
-    wall.rotation.x = -0.14;
-    wall.castShadow = true;
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.22, 1.48), mats.ironAccent);
-    strip.position.y = 2.6;
-    wallGrp.add(wall, strip);
-    ironGroup.add(wallGrp);
-  }
-
-  // Sci-Fi Energy Gateway Arch facing Crag Basin + Sleek Automated Dual-Railgun Defense Turrets
-  const ironPylonOffsets = [
-    [10.2, 1.8],
-    [2.2, 10.6],
-  ];
-  for (const [px, pz] of ironPylonOffsets) {
-    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.35, 7.6, 6), mats.ironSteel);
-    pylon.position.set(px, 3.8, pz);
-    pylon.castShadow = true;
-    ironGroup.add(pylon);
-
-    const neonBar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 5.2, 0.32), mats.ironAccent);
-    neonBar.position.set(px, 4.1, pz);
-    ironGroup.add(neonBar);
-
-    // Automated Dual-Railgun Defense Turret outside gateway
-    const txOff = px + (px > pz ? 3.8 : 0.6);
-    const tzOff = pz + (pz > px ? 3.8 : 0.6);
-    const turretPedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.6, 2.4, 6), mats.ironArmorDark);
-    turretPedestal.position.set(txOff, 1.2, tzOff);
-    ironGroup.add(turretPedestal);
-
-    const turretHead = new THREE.Group();
-    turretHead.position.set(txOff, 2.75, tzOff);
-    const housing = new THREE.Mesh(new THREE.OctahedronGeometry(1.05, 0), mats.ironSteel);
-    housing.scale.set(1.05, 0.72, 1.35);
-    turretHead.add(housing);
-    const barrelL = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 2.6, 6), mats.ironChrome);
-    barrelL.rotation.x = Math.PI / 2;
-    barrelL.position.set(-0.42, 0.06, 1.45);
-    turretHead.add(barrelL);
-    const barrelR = barrelL.clone();
-    barrelR.position.x = 0.42;
-    turretHead.add(barrelR);
-    const railGlow = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.18, 0.45), mats.ironAccent);
-    railGlow.position.set(0, 0.38, 0.85);
-    turretHead.add(railGlow);
-
-    ironGroup.add(turretHead);
-    animated.turrets.push({
-      head: turretHead,
-      faction: 'iron',
-      worldPos: new THREE.Vector3(ironPos.x + txOff, ironY + 2.75, ironPos.z + tzOff),
-    });
-  }
-  scene.add(ironGroup);
-
-  // --- 2. NORTH-EAST BASE: TERRA CITADEL (Bellato High-Tech Engineering Outpost) ---
-  const terraPos = BASE_POSITIONS.terra;
-  const terraY = groundHeightAt(terraPos.x, terraPos.z);
-  const terraGroup = new THREE.Group();
-  terraGroup.position.set(terraPos.x, terraY, terraPos.z);
-
-  const terraDeck = new THREE.Mesh(new THREE.CylinderGeometry(15.2, 16.8, 0.55, 10), mats.terraDeck);
-  terraDeck.position.y = 0.22;
-  terraDeck.receiveShadow = true;
-  terraGroup.add(terraDeck);
-
-  // Futuristic Geodesic Tech Command Dome + Twin Plasma-Turbine Towers (positioned on North flank for clear camera corridor)
-  const domeX = 1.6;
-  const domeZ = -9.6;
-  const domeBase = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 5.5, 3.6, 8), mats.terraTitanium);
-  domeBase.position.set(domeX, 1.8, domeZ);
-  domeBase.castShadow = true;
-  terraGroup.add(domeBase);
-
-  const domeTop = new THREE.Mesh(
-    new THREE.SphereGeometry(4.6, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
-    mats.terraAlloy,
-  );
-  domeTop.position.set(domeX, 3.6, domeZ);
-  domeTop.castShadow = true;
-  terraGroup.add(domeTop);
-
-  const domeHoloRing = new THREE.Mesh(new THREE.TorusGeometry(5.4, 0.15, 8, 28), mats.terraAccent);
-  domeHoloRing.rotation.x = Math.PI / 2;
-  domeHoloRing.position.set(domeX, 3.9, domeZ);
-  terraGroup.add(domeHoloRing);
-
-  // Twin futuristic plasma-reactor spires behind the dome
-  for (const offset of [-3.0, 3.0]) {
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.25, 15.5, 8), mats.terraTitanium);
-    tower.position.set(domeX + offset, 7.75, domeZ - 3.6);
-    tower.castShadow = true;
-    terraGroup.add(tower);
-
-    for (const ringY of [5.5, 9.5, 13.5]) {
-      const coil = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.14, 6, 16), mats.terraAccent);
-      coil.rotation.x = Math.PI / 2;
-      coil.position.set(domeX + offset, ringY, domeZ - 3.6);
-      terraGroup.add(coil);
-    }
-  }
-
-  const terraSkyBeam = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.28, 0.55, 34, 8, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  terraSkyBeam.position.set(domeX, 24, domeZ);
-  terraGroup.add(terraSkyBeam);
-
-  // 3 Interlocking Rotating Futuristic Turbine Gears mounted on citadel reactor
-  const gearGeoLarge = createGearGeometry(3.0, 1.1, 12, 0.42);
-  const gearGeoSmall = createGearGeometry(1.85, 0.68, 8, 0.42);
-
-  const gear1 = new THREE.Mesh(gearGeoLarge, mats.terraAlloy);
-  gear1.position.set(domeX, 5.2, domeZ + 5.1);
-  gear1.castShadow = true;
-  terraGroup.add(gear1);
-  animated.gears.push(gear1);
-
-  const gear2 = new THREE.Mesh(gearGeoSmall, mats.ironChrome);
-  gear2.position.set(domeX - 3.9, 3.2, domeZ + 5.2);
-  gear2.castShadow = true;
-  terraGroup.add(gear2);
-  animated.gears.push(gear2);
-
-  const gear3 = new THREE.Mesh(gearGeoSmall, mats.terraAlloy);
-  gear3.position.set(domeX + 4.3, 6.4, domeZ + 3.6);
-  gear3.rotation.y = Math.PI / 2;
-  terraGroup.add(gear3);
-  animated.gears.push(gear3);
-
-  // Mech Hangar Gateway Pylons facing SW toward Crag Basin
-  const terraPylons = [
-    [-9.8, 2.0],
-    [-2.2, 10.6],
-  ];
-  for (const [px, pz] of terraPylons) {
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.25, 7.2, 6), mats.terraTitanium);
-    col.position.set(px, 3.6, pz);
-    col.castShadow = true;
-    terraGroup.add(col);
-    const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.75, 0), mats.terraAccent);
-    beacon.position.set(px, 7.6, pz);
-    terraGroup.add(beacon);
-    animated.floatingCrystals.push({ mesh: beacon, baseY: 7.6, phase: px });
-  }
-  scene.add(terraGroup);
-
-  // --- 3. SOUTH BASE: ASTRAL SANCTUARY (Cora Techno-Arcane Spire) ---
-  const astralPos = BASE_POSITIONS.astral;
-  const astralY = groundHeightAt(astralPos.x, astralPos.z);
-  const astralGroup = new THREE.Group();
-  astralGroup.position.set(astralPos.x, astralY, astralPos.z);
-
-  const astralDais = new THREE.Mesh(new THREE.CylinderGeometry(15.2, 17, 0.6, 12), mats.astralObsidian);
-  astralDais.position.y = 0.25;
-  astralDais.receiveShadow = true;
-  astralGroup.add(astralDais);
-
-  const runePlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(19, 19),
-    new THREE.MeshBasicMaterial({
-      map: mats.runeTexture,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.92,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    }),
-  );
-  runePlane.rotation.x = -Math.PI / 2;
-  runePlane.position.y = 0.62;
-  astralGroup.add(runePlane);
-
-  // Towering Floating Split Cyber-Crystal Monolith (22m) offset to SE flank so rear spawn camera never clips
-  const mainSpire = new THREE.Group();
-  mainSpire.position.set(7.6, 10.8, 6.2);
-  const spireCrystalA = new THREE.Mesh(new THREE.OctahedronGeometry(2.6, 0), mats.astralCyanCrystal);
-  spireCrystalA.scale.set(0.85, 2.8, 0.85);
-  mainSpire.add(spireCrystalA);
-  const spireHalo1 = new THREE.Mesh(new THREE.TorusGeometry(4.0, 0.15, 8, 28), mats.astralMagentaCrystal);
-  spireHalo1.rotation.x = Math.PI * 0.35;
-  const spireHalo2 = new THREE.Mesh(new THREE.TorusGeometry(5.0, 0.11, 8, 28), mats.astralCyanCrystal);
-  spireHalo2.rotation.x = -Math.PI * 0.28;
-  mainSpire.add(spireHalo1, spireHalo2);
-  astralGroup.add(mainSpire);
-  animated.floatingCrystals.push({ mesh: mainSpire, baseY: 10.8, phase: 0 });
-
-  const astralSkyBeam = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.7, 36, 8, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  astralSkyBeam.position.set(7.6, 26, 6.2);
-  astralGroup.add(astralSkyBeam);
-
-  // 4 floating peripheral crystal-alloy obelisks
-  for (let i = 0; i < 4; i++) {
-    const ang = (i * Math.PI) / 2 + Math.PI / 4;
-    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.5, 2.4, 6), mats.astralObsidian);
-    ped.position.set(Math.cos(ang) * 11.8, 1.2, Math.sin(ang) * 11.8);
-    ped.castShadow = true;
-    astralGroup.add(ped);
-
-    const obelisk = new THREE.Mesh(
-      new THREE.OctahedronGeometry(1.25, 0),
-      i % 2 === 0 ? mats.astralCyanCrystal : mats.astralMagentaCrystal,
-    );
-    obelisk.scale.set(0.75, 2.5, 0.75);
-    obelisk.position.set(Math.cos(ang) * 11.8, 5.8, Math.sin(ang) * 11.8);
-    astralGroup.add(obelisk);
-    animated.floatingCrystals.push({ mesh: obelisk, baseY: 5.8, phase: i * 1.4 });
-  }
-  scene.add(astralGroup);
-
-  // --- 4. CRAG BASIN CENTRAL ORBITAL ALTAR (0, 0) ---
-  const altarY = groundHeightAt(0, 0);
-  const altarGroup = new THREE.Group();
-  altarGroup.position.set(0, altarY, 0);
-
-  const step1 = new THREE.Mesh(new THREE.CylinderGeometry(6.2, 7.2, 0.55, 8), mats.ironArmorDark);
-  step1.position.y = 0.25;
-  step1.receiveShadow = true;
-  altarGroup.add(step1);
-
-  const step2 = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.9, 0.55, 8), mats.astralObsidian);
-  step2.position.y = 0.75;
-  step2.receiveShadow = true;
-  altarGroup.add(step2);
-
-  const altarRune = new THREE.Mesh(
-    new THREE.PlaneGeometry(8.2, 8.2),
-    new THREE.MeshBasicMaterial({
-      map: mats.runeTexture,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.85,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    }),
-  );
-  altarRune.rotation.x = -Math.PI / 2;
-  altarRune.position.y = 1.06;
-  altarGroup.add(altarRune);
-
-  const altarBeaconMat = new THREE.MeshStandardMaterial({
+  let altarBeaconMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
     emissive: 0x38bdf8,
     emissiveIntensity: 1.9,
@@ -635,35 +478,397 @@ export function createWorldLandmarks(
     transparent: true,
     opacity: 0.82,
   });
+  let altarRing = new THREE.Mesh(new THREE.TorusGeometry(2.8, 0.16, 10, 28), altarBeaconMat);
 
-  const altarRing = new THREE.Mesh(new THREE.TorusGeometry(2.8, 0.16, 10, 28), altarBeaconMat);
-  altarRing.position.y = 4.2;
-  altarGroup.add(altarRing);
+  // --- MAP 1: IRON DOMINION HQ (Sektor Besi) ---
+  if (mapId === 'iron_hq') {
+    const ironPos = MAP_CONFIGS.iron_hq.hqPos!;
+    const ironY = groundHeightAt(ironPos.x, ironPos.z, mapId);
+    const ironGroup = new THREE.Group();
+    ironGroup.position.set(ironPos.x, ironY, ironPos.z);
 
-  const altarBeam = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.45, 0.85, 32, 10, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.16,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  altarBeam.position.y = 16;
-  altarGroup.add(altarBeam);
+    const ironDeck = new THREE.Mesh(new THREE.CylinderGeometry(18.5, 20.5, 0.6, 8), mats.terraDeck);
+    ironDeck.position.y = 0.24;
+    ironDeck.receiveShadow = true;
+    ironGroup.add(ironDeck);
 
-  // 4 Angled sci-fi containment pylons around the Central Altar
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4;
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.58, 5.4, 6), mats.ironSteel);
-    p.position.set(Math.cos(a) * 4.6, 2.7, Math.sin(a) * 4.6);
-    p.rotation.z = Math.cos(a) * 0.14;
-    p.rotation.x = -Math.sin(a) * 0.14;
-    p.castShadow = true;
-    altarGroup.add(p);
+    // Towering Command Spire on West flank (keeps central spawn + rear camera corridor 100% open)
+    const spireX = -12.6;
+    const spireZ = 3.2;
+    const spireBase = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 4.6, 10.5, 6), mats.ironSteel);
+    spireBase.position.set(spireX, 5.25, spireZ);
+    spireBase.castShadow = true;
+    spireBase.receiveShadow = true;
+    ironGroup.add(spireBase);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + Math.PI / 4;
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.8, 14, 2.5), mats.ironArmorDark);
+      fin.position.set(spireX + Math.cos(a) * 3.4, 7.2, spireZ + Math.sin(a) * 3.4);
+      fin.rotation.y = -a;
+      fin.rotation.z = 0.12;
+      ironGroup.add(fin);
+    }
+
+    const spireUpper = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 2.6, 12, 6), mats.ironArmorDark);
+    spireUpper.position.set(spireX, 15.5, spireZ);
+    spireUpper.castShadow = true;
+    ironGroup.add(spireUpper);
+
+    const ironHoloRing = new THREE.Mesh(new THREE.TorusGeometry(4.1, 0.16, 8, 24), mats.ironAccent);
+    ironHoloRing.rotation.x = Math.PI * 0.42;
+    ironHoloRing.position.set(spireX, 17.8, spireZ);
+    ironGroup.add(ironHoloRing);
+    animated.floatingCrystals.push({ mesh: ironHoloRing, baseY: 17.8, phase: 0.4 });
+
+    const ironSkyBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.65, 42, 8, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ironSkyBeam.position.set(spireX, 30, spireZ);
+    ironGroup.add(ironSkyBeam);
+
+    // East Foundry Reactor Tower balancing the fortress skyline
+    const eastTower = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 3.2, 13.5, 6), mats.ironSteel);
+    eastTower.position.set(12.6, 6.75, 3.2);
+    eastTower.castShadow = true;
+    ironGroup.add(eastTower);
+    const eastBeacon = new THREE.Mesh(new THREE.OctahedronGeometry(1.1, 0), mats.ironAccent);
+    eastBeacon.position.set(12.6, 14.8, 3.2);
+    ironGroup.add(eastBeacon);
+    animated.floatingCrystals.push({ mesh: eastBeacon, baseY: 14.8, phase: 1.8 });
+
+    // Armored perimeter walls on East/West flanks (North exit and South camera corridor remain open)
+    for (const ang of [Math.PI * 0.12, Math.PI * 0.88, Math.PI * 1.15, Math.PI * 1.85]) {
+      const wallGrp = new THREE.Group();
+      wallGrp.position.set(Math.cos(ang) * 16.5, 0, Math.sin(ang) * 16.5);
+      wallGrp.rotation.y = -ang + Math.PI / 2;
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.6, 1.45), mats.ironSteel);
+      wall.position.y = 1.8;
+      wall.rotation.x = -0.14;
+      wall.castShadow = true;
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.24, 1.56), mats.ironAccent);
+      strip.position.y = 2.75;
+      wallGrp.add(wall, strip);
+      ironGroup.add(wallGrp);
+    }
+
+    // North Gateway Pylons & Automated Dual-Railgun Defense Turrets facing the Hunting Valley
+    for (const side of [-1, 1]) {
+      const px = side * 8.4;
+      const pz = -14.2;
+      const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.45, 8.4, 6), mats.ironSteel);
+      pylon.position.set(px, 4.2, pz);
+      pylon.castShadow = true;
+      ironGroup.add(pylon);
+
+      const neonBar = new THREE.Mesh(new THREE.BoxGeometry(0.34, 5.8, 0.34), mats.ironAccent);
+      neonBar.position.set(px, 4.4, pz);
+      ironGroup.add(neonBar);
+
+      const txOff = side * 12.2;
+      const tzOff = -15.6;
+      const turretPedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.65, 2.5, 6), mats.ironArmorDark);
+      turretPedestal.position.set(txOff, 1.25, tzOff);
+      ironGroup.add(turretPedestal);
+
+      const turretHead = new THREE.Group();
+      turretHead.position.set(txOff, 2.85, tzOff);
+      const housing = new THREE.Mesh(new THREE.OctahedronGeometry(1.05, 0), mats.ironSteel);
+      housing.scale.set(1.05, 0.72, 1.35);
+      turretHead.add(housing);
+      const barrelL = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 2.6, 6), mats.ironChrome);
+      barrelL.rotation.x = Math.PI / 2;
+      barrelL.position.set(-0.42, 0.06, 1.45);
+      turretHead.add(barrelL);
+      const barrelR = barrelL.clone();
+      barrelR.position.x = 0.42;
+      turretHead.add(barrelR);
+      const railGlow = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.18, 0.45), mats.ironAccent);
+      railGlow.position.set(0, 0.38, 0.85);
+      turretHead.add(railGlow);
+
+      ironGroup.add(turretHead);
+      animated.turrets.push({
+        head: turretHead,
+        faction: 'iron',
+        worldPos: new THREE.Vector3(ironPos.x + txOff, ironY + 2.85, ironPos.z + tzOff),
+      });
+    }
+    parent.add(ironGroup);
   }
-  scene.add(altarGroup);
+
+  // --- MAP 2: TERRA UNION HQ (Dataran Federasi) ---
+  if (mapId === 'terra_hq') {
+    const terraPos = MAP_CONFIGS.terra_hq.hqPos!;
+    const terraY = groundHeightAt(terraPos.x, terraPos.z, mapId);
+    const terraGroup = new THREE.Group();
+    terraGroup.position.set(terraPos.x, terraY, terraPos.z);
+
+    const terraDeck = new THREE.Mesh(new THREE.CylinderGeometry(18.5, 20.5, 0.6, 10), mats.terraDeck);
+    terraDeck.position.y = 0.24;
+    terraDeck.receiveShadow = true;
+    terraGroup.add(terraDeck);
+
+    // Geodesic Tech Command Dome + Twin Plasma-Reactor Spires on East flank (keeps spawn camera clear)
+    const domeX = 12.2;
+    const domeZ = 2.8;
+    const domeBase = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 5.5, 3.8, 8), mats.terraTitanium);
+    domeBase.position.set(domeX, 1.9, domeZ);
+    domeBase.castShadow = true;
+    terraGroup.add(domeBase);
+
+    const domeTop = new THREE.Mesh(
+      new THREE.SphereGeometry(4.6, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      mats.terraAlloy,
+    );
+    domeTop.position.set(domeX, 3.8, domeZ);
+    domeTop.castShadow = true;
+    terraGroup.add(domeTop);
+
+    const domeHoloRing = new THREE.Mesh(new THREE.TorusGeometry(5.5, 0.16, 8, 28), mats.terraAccent);
+    domeHoloRing.rotation.x = Math.PI / 2;
+    domeHoloRing.position.set(domeX, 4.1, domeZ);
+    terraGroup.add(domeHoloRing);
+
+    for (const offset of [-3.0, 3.0]) {
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.3, 16.5, 8), mats.terraTitanium);
+      tower.position.set(domeX + offset, 8.25, domeZ - 3.4);
+      tower.castShadow = true;
+      terraGroup.add(tower);
+
+      for (const ringY of [5.8, 10.0, 14.2]) {
+        const coil = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.15, 6, 16), mats.terraAccent);
+        coil.rotation.x = Math.PI / 2;
+        coil.position.set(domeX + offset, ringY, domeZ - 3.4);
+        terraGroup.add(coil);
+      }
+    }
+
+    const terraSkyBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.65, 40, 8, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    terraSkyBeam.position.set(domeX, 26, domeZ);
+    terraGroup.add(terraSkyBeam);
+
+    // 3 Interlocking Rotating Futuristic Turbine Gears mounted on West Engineering Bay
+    const gearGeoLarge = createGearGeometry(3.2, 1.15, 12, 0.44);
+    const gearGeoSmall = createGearGeometry(1.95, 0.72, 8, 0.44);
+
+    const gearHub = new THREE.Mesh(new THREE.BoxGeometry(4.2, 6.2, 5.4), mats.terraTitanium);
+    gearHub.position.set(-13.4, 3.1, 2.4);
+    gearHub.castShadow = true;
+    terraGroup.add(gearHub);
+
+    const gear1 = new THREE.Mesh(gearGeoLarge, mats.terraAlloy);
+    gear1.position.set(-10.9, 4.8, 2.4);
+    gear1.rotation.y = Math.PI / 2;
+    gear1.castShadow = true;
+    terraGroup.add(gear1);
+    animated.gears.push(gear1);
+
+    const gear2 = new THREE.Mesh(gearGeoSmall, mats.ironChrome);
+    gear2.position.set(-10.8, 2.8, 6.0);
+    gear2.rotation.y = Math.PI / 2;
+    terraGroup.add(gear2);
+    animated.gears.push(gear2);
+
+    const gear3 = new THREE.Mesh(gearGeoSmall, mats.terraAlloy);
+    gear3.position.set(-10.8, 6.4, -1.2);
+    gear3.rotation.y = Math.PI / 2;
+    terraGroup.add(gear3);
+    animated.gears.push(gear3);
+
+    // North Mech Hangar Gateway Pylons facing frontier canyon
+    for (const side of [-1, 1]) {
+      const px = side * 8.4;
+      const pz = -14.2;
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.35, 8.0, 6), mats.terraTitanium);
+      col.position.set(px, 4.0, pz);
+      col.castShadow = true;
+      terraGroup.add(col);
+      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.82, 0), mats.terraAccent);
+      beacon.position.set(px, 8.6, pz);
+      terraGroup.add(beacon);
+      animated.floatingCrystals.push({ mesh: beacon, baseY: 8.6, phase: px });
+    }
+    parent.add(terraGroup);
+  }
+
+  // --- MAP 3: ASTRAL ORDER HQ (Lembah Aether) ---
+  if (mapId === 'astral_hq') {
+    const astralPos = MAP_CONFIGS.astral_hq.hqPos!;
+    const astralY = groundHeightAt(astralPos.x, astralPos.z, mapId);
+    const astralGroup = new THREE.Group();
+    astralGroup.position.set(astralPos.x, astralY, astralPos.z);
+
+    const astralDais = new THREE.Mesh(new THREE.CylinderGeometry(18.5, 20.5, 0.62, 12), mats.astralObsidian);
+    astralDais.position.y = 0.25;
+    astralDais.receiveShadow = true;
+    astralGroup.add(astralDais);
+
+    const runePlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(24, 24),
+      new THREE.MeshBasicMaterial({
+        map: mats.runeTexture,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.92,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
+    runePlane.rotation.x = -Math.PI / 2;
+    runePlane.position.y = 0.64;
+    astralGroup.add(runePlane);
+
+    // Towering Floating Split Cyber-Crystal Monolith on East flank (keeps central spawn camera open)
+    const mainSpire = new THREE.Group();
+    mainSpire.position.set(12.2, 11.4, 2.2);
+    const spireCrystalA = new THREE.Mesh(new THREE.OctahedronGeometry(2.8, 0), mats.astralCyanCrystal);
+    spireCrystalA.scale.set(0.85, 2.9, 0.85);
+    mainSpire.add(spireCrystalA);
+    const spireHalo1 = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.16, 8, 28), mats.astralMagentaCrystal);
+    spireHalo1.rotation.x = Math.PI * 0.35;
+    const spireHalo2 = new THREE.Mesh(new THREE.TorusGeometry(5.3, 0.12, 8, 28), mats.astralCyanCrystal);
+    spireHalo2.rotation.x = -Math.PI * 0.28;
+    mainSpire.add(spireHalo1, spireHalo2);
+    astralGroup.add(mainSpire);
+    animated.floatingCrystals.push({ mesh: mainSpire, baseY: 11.4, phase: 0 });
+
+    const astralSkyBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.34, 0.72, 42, 8, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    astralSkyBeam.position.set(12.2, 28, 2.2);
+    astralGroup.add(astralSkyBeam);
+
+    // 4 floating peripheral crystal-alloy obelisks flanking the sanctuary
+    const obeliskCoords: Array<[number, number]> = [
+      [-12.6, -11.4],
+      [12.6, -11.4],
+      [-13.8, 6.4],
+      [13.8, 9.6],
+    ];
+    obeliskCoords.forEach(([ox, oz], i) => {
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.6, 2.5, 6), mats.astralObsidian);
+      ped.position.set(ox, 1.25, oz);
+      ped.castShadow = true;
+      astralGroup.add(ped);
+
+      const obelisk = new THREE.Mesh(
+        new THREE.OctahedronGeometry(1.32, 0),
+        i % 2 === 0 ? mats.astralCyanCrystal : mats.astralMagentaCrystal,
+      );
+      obelisk.scale.set(0.75, 2.6, 0.75);
+      obelisk.position.set(ox, 6.2, oz);
+      astralGroup.add(obelisk);
+      animated.floatingCrystals.push({ mesh: obelisk, baseY: 6.2, phase: i * 1.4 });
+    });
+    parent.add(astralGroup);
+  }
+
+  // --- MAP 4: CRAG BASIN CENTRAL MINING WARZONE (crag_mine) ---
+  if (mapId === 'crag_mine') {
+    const altarY = groundHeightAt(0, 0, mapId);
+    const altarGroup = new THREE.Group();
+    altarGroup.position.set(0, altarY, 0);
+
+    const step1 = new THREE.Mesh(new THREE.CylinderGeometry(7.6, 8.8, 0.6, 8), mats.ironArmorDark);
+    step1.position.y = 0.28;
+    step1.receiveShadow = true;
+    altarGroup.add(step1);
+
+    const step2 = new THREE.Mesh(new THREE.CylinderGeometry(5.1, 6.0, 0.6, 8), mats.astralObsidian);
+    step2.position.y = 0.82;
+    step2.receiveShadow = true;
+    altarGroup.add(step2);
+
+    const altarRune = new THREE.Mesh(
+      new THREE.PlaneGeometry(10.0, 10.0),
+      new THREE.MeshBasicMaterial({
+        map: mats.runeTexture,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.88,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
+    altarRune.rotation.x = -Math.PI / 2;
+    altarRune.position.y = 1.16;
+    altarGroup.add(altarRune);
+
+    altarRing = new THREE.Mesh(new THREE.TorusGeometry(3.3, 0.18, 10, 28), altarBeaconMat);
+    altarRing.position.y = 4.6;
+    altarGroup.add(altarRing);
+
+    const altarBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 1.05, 44, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.18,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    altarBeam.position.y = 22;
+    altarGroup.add(altarBeam);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + Math.PI / 4;
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.66, 6.4, 6), mats.ironSteel);
+      p.position.set(Math.cos(a) * 5.6, 3.2, Math.sin(a) * 5.6);
+      p.rotation.z = Math.cos(a) * 0.14;
+      p.rotation.x = -Math.sin(a) * 0.14;
+      p.castShadow = true;
+      altarGroup.add(p);
+    }
+    parent.add(altarGroup);
+
+    // 3 Faction Forward Outpost Banners on the rim of Crag Basin
+    const outposts: Array<{ x: number; z: number; mat: THREE.Material }> = [
+      { x: -72, z: -32, mat: mats.ironAccent },
+      { x: 72, z: -32, mat: mats.terraAccent },
+      { x: 16, z: 72, mat: mats.astralCyanCrystal },
+    ];
+    for (const op of outposts) {
+      const oy = groundHeightAt(op.x, op.z, mapId);
+      const opGroup = new THREE.Group();
+      opGroup.position.set(op.x, oy, op.z);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4.0, 0.5, 6), mats.ironArmorDark);
+      base.position.y = 0.25;
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.52, 8.8, 6), mats.ironSteel);
+      mast.position.y = 4.4;
+      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), op.mat);
+      orb.position.y = 9.5;
+      opGroup.add(base, mast, orb);
+      animated.floatingCrystals.push({ mesh: orb, baseY: 9.5, phase: op.x * 0.1 });
+      parent.add(opGroup);
+    }
+  }
 
   return { animated, altarBeaconMat, altarRing };
 }
@@ -1467,62 +1672,82 @@ export function createMutantRig(archetype: MutantArchetype, mats: MaterialLibrar
 }
 
 /**
- * Instanced futuristic alien bioluminescent crystal-spires and jagged obsidian outcrops.
+ * Instanced futuristic alien bioluminescent crystal-spires and jagged rock outcrops tailored to each map biome.
  */
-export function createEnvironmentInstances(scene: THREE.Scene, mats: MaterialLibrary): THREE.InstancedMesh[] {
+export function createEnvironmentInstances(
+  parent: THREE.Object3D,
+  mats: MaterialLibrary,
+  mapId: MapId = 'crag_mine',
+): THREE.InstancedMesh[] {
   const spireCoords: Array<{ x: number; z: number; scale: number; rot: number }> = [];
   const rockCoords: Array<{ x: number; z: number; scale: number; rot: number }> = [];
+  const portals = getPortalsForMap(mapId);
+  const hqPos = MAP_CONFIGS[mapId].hqPos;
 
-  let seed = 4219;
+  let seed = mapId === 'iron_hq' ? 4219 : mapId === 'terra_hq' ? 6831 : mapId === 'astral_hq' ? 9127 : 5413;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
   };
 
-  for (let i = 0; i < 360; i++) {
+  for (let i = 0; i < 640; i++) {
     const angle = rand() * Math.PI * 2;
-    const radius = 29 + rand() * (WORLD_PLAYABLE_RADIUS - 22);
+    const radius = 14 + rand() * (WORLD_PLAYABLE_RADIUS - 16);
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
 
-    const region = getRegionAt(x, z);
-    if (region !== 'mid_wilds' && radius < WORLD_PLAYABLE_RADIUS - 6) continue;
-    if (roadFactorAt(x, z) > 0.08) continue;
+    const region = getRegionAt(x, z, mapId);
+    if (region !== 'mid_wilds' && radius < WORLD_PLAYABLE_RADIUS - 8) continue;
+    if (roadFactorAt(x, z, mapId) > 0.08) continue;
+    if (hqPos && Math.hypot(x - hqPos.x, z - hqPos.z) < 25) continue;
+    if (mapId === 'crag_mine' && Math.hypot(x, z) < 52) continue;
 
-    if (spireCoords.length < 105 && rand() > 0.44) {
-      spireCoords.push({ x, z, scale: 0.85 + rand() * 0.5, rot: rand() * Math.PI * 2 });
-    } else if (rockCoords.length < 130) {
-      rockCoords.push({ x, z, scale: 0.72 + rand() * 1.18, rot: rand() * Math.PI * 2 });
+    let nearPortal = false;
+    for (const p of portals) {
+      if (Math.hypot(x - p.x, z - p.z) < 16) {
+        nearPortal = true;
+        break;
+      }
+    }
+    if (nearPortal) continue;
+
+    if (spireCoords.length < 155 && rand() > 0.44) {
+      spireCoords.push({ x, z, scale: 0.9 + rand() * 0.65, rot: rand() * Math.PI * 2 });
+    } else if (rockCoords.length < 200) {
+      rockCoords.push({ x, z, scale: 0.8 + rand() * 1.4, rot: rand() * Math.PI * 2 });
     }
   }
 
-  for (let i = 0; i < 28; i++) {
-    const a = (i / 28) * Math.PI * 2;
-    const x = Math.cos(a) * 27.5;
-    const z = Math.sin(a) * 27.5;
-    if (roadFactorAt(x, z) > 0.05) continue;
-    rockCoords.push({ x, z, scale: 1.4 + (i % 3) * 0.35, rot: a });
+  // Crater rim boulders on Crag Basin
+  if (mapId === 'crag_mine') {
+    for (let i = 0; i < 36; i++) {
+      const a = (i / 36) * Math.PI * 2;
+      const x = Math.cos(a) * 53.5;
+      const z = Math.sin(a) * 53.5;
+      if (roadFactorAt(x, z, mapId) > 0.05) continue;
+      rockCoords.push({ x, z, scale: 1.55 + (i % 3) * 0.4, rot: a });
+    }
   }
 
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
 
   // Alien Sci-Fi Bioluminescent Spire Flora (faceted metallic stalk + crystalline hovering cap)
-  const stalkGeo = new THREE.CylinderGeometry(0.14, 0.38, 2.8, 5);
-  stalkGeo.translate(0, 1.4, 0);
+  const stalkGeo = new THREE.CylinderGeometry(0.14, 0.38, 2.9, 5);
+  stalkGeo.translate(0, 1.45, 0);
   const stalks = new THREE.InstancedMesh(stalkGeo, mats.alienSpire, spireCoords.length);
   stalks.castShadow = true;
   stalks.receiveShadow = true;
 
-  const capGeo = new THREE.OctahedronGeometry(1.15, 0);
+  const capGeo = new THREE.OctahedronGeometry(1.18, 0);
   capGeo.scale(1.1, 1.65, 1.1);
-  capGeo.translate(0, 3.65, 0);
+  capGeo.translate(0, 3.75, 0);
   const caps = new THREE.InstancedMesh(capGeo, mats.alienCanopy, spireCoords.length);
   caps.castShadow = true;
 
   for (let i = 0; i < spireCoords.length; i++) {
     const t = spireCoords[i];
-    const y = groundHeightAt(t.x, t.z);
+    const y = groundHeightAt(t.x, t.z, mapId);
     dummy.position.set(t.x, y - 0.1, t.z);
     dummy.rotation.set(0, t.rot, 0);
     dummy.scale.setScalar(t.scale);
@@ -1530,7 +1755,15 @@ export function createEnvironmentInstances(scene: THREE.Scene, mats: MaterialLib
     stalks.setMatrixAt(i, dummy.matrix);
     caps.setMatrixAt(i, dummy.matrix);
 
-    color.setHSL(0.51 + (i % 5) * 0.045, 0.52, 0.34 + (i % 4) * 0.04);
+    if (mapId === 'iron_hq') {
+      color.setHSL(0.06 + (i % 4) * 0.025, 0.65, 0.34 + (i % 3) * 0.05);
+    } else if (mapId === 'terra_hq') {
+      color.setHSL(0.13 + (i % 5) * 0.07, 0.48, 0.34 + (i % 3) * 0.04);
+    } else if (mapId === 'astral_hq') {
+      color.setHSL(0.74 + (i % 5) * 0.045, 0.64, 0.4 + (i % 3) * 0.05);
+    } else {
+      color.setHSL(0.51 + (i % 5) * 0.045, 0.54, 0.34 + (i % 4) * 0.04);
+    }
     caps.setColorAt(i, color);
   }
   stalks.instanceMatrix.needsUpdate = true;
@@ -1539,28 +1772,36 @@ export function createEnvironmentInstances(scene: THREE.Scene, mats: MaterialLib
   stalks.computeBoundingSphere();
   caps.computeBoundingSphere();
 
-  // Jagged Obsidian-Basalt Rocks
-  const rockGeo = new THREE.DodecahedronGeometry(1.18, 0);
+  // Jagged Biome Rocks
+  const rockGeo = new THREE.DodecahedronGeometry(1.22, 0);
   rockGeo.translate(0, 0.65, 0);
   const rocks = new THREE.InstancedMesh(rockGeo, mats.basaltRock, rockCoords.length);
   rocks.castShadow = true;
   rocks.receiveShadow = true;
   for (let i = 0; i < rockCoords.length; i++) {
     const r = rockCoords[i];
-    const y = groundHeightAt(r.x, r.z);
+    const y = groundHeightAt(r.x, r.z, mapId);
     dummy.position.set(r.x, y - 0.15, r.z);
     dummy.rotation.set((i % 3) * 0.2, r.rot, (i % 2) * 0.15);
     dummy.scale.set(r.scale * 1.15, r.scale * 0.85, r.scale);
     dummy.updateMatrix();
     rocks.setMatrixAt(i, dummy.matrix);
-    color.setHSL(0.62, 0.24, 0.18 + (i % 4) * 0.03);
+    if (mapId === 'iron_hq') {
+      color.setHSL(0.04, 0.22, 0.17 + (i % 4) * 0.03);
+    } else if (mapId === 'terra_hq') {
+      color.setHSL(0.1, 0.24, 0.22 + (i % 4) * 0.03);
+    } else if (mapId === 'astral_hq') {
+      color.setHSL(0.72, 0.32, 0.18 + (i % 4) * 0.03);
+    } else {
+      color.setHSL(0.62, 0.24, 0.18 + (i % 4) * 0.03);
+    }
     rocks.setColorAt(i, color);
   }
   rocks.instanceMatrix.needsUpdate = true;
   if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
   rocks.computeBoundingSphere();
 
-  scene.add(stalks, caps, rocks);
+  parent.add(stalks, caps, rocks);
   return [stalks, caps, rocks];
 }
 

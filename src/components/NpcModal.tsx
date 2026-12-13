@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Award, Swords, X } from 'lucide-react';
+import { Award, Shield, Swords, X } from 'lucide-react';
 import {
   AETHERIS_LORE_CHAPTERS,
   canChooseFirstJob,
   canPromoteSecondJob,
   CLASS_CONFIGS,
   FACTION_CONFIGS,
+  getArmorsForFaction,
   getWeaponTier,
   JOB_PROMOTE_LEVEL,
   JOB_SELECT_LEVEL,
@@ -13,8 +14,8 @@ import {
   STABILIZER_COST,
   WEAPON_CATALOG,
 } from '../game/rules';
-import type { FactionId, HudSnapshot, NpcRole } from '../game/types';
-import { WeaponIconSvg } from './WeaponItemIcons';
+import type { ArmorTier, FactionId, HudSnapshot, NpcRole } from '../game/types';
+import { BagItemIconSvg, WeaponIconSvg } from './WeaponItemIcons';
 
 interface NpcModalProps {
   npc: { role: NpcRole; faction: FactionId; name: string; title: string };
@@ -36,6 +37,7 @@ interface NpcModalProps {
     qty: number,
   ) => { ok: boolean; message: string };
   onBuyWeapon: (weaponId: string) => { ok: boolean; message: string };
+  onBuyArmor: (armorId: string) => { ok: boolean; message: string };
   onSellLoot: () => { ok: boolean; message: string };
 }
 
@@ -52,13 +54,14 @@ export function NpcModal({
   onUpgradeArmor,
   onBuyItem,
   onBuyWeapon,
+  onBuyArmor,
   onSellLoot,
 }: NpcModalProps) {
   const [feedback, setFeedback] = useState<{ text: string; tone: 'ok' | 'warn' | 'err' } | null>(
     null,
   );
   const [commanderTab, setCommanderTab] = useState<'quests' | 'lore'>('quests');
-  const [merchantTab, setMerchantTab] = useState<'supplies' | 'weapons'>('supplies');
+  const [merchantTab, setMerchantTab] = useState<'supplies' | 'weapons' | 'armors'>('supplies');
   const [refineKind, setRefineKind] = useState<'ignis' | 'favor'>('ignis');
   const [forgeTab, setForgeTab] = useState<'weapon' | 'armor'>('weapon');
   const [useStabilizer, setUseStabilizer] = useState(false);
@@ -553,7 +556,7 @@ export function NpcModal({
           {/* 4. PEDAGANG LOGISTIK & TOKO SENJATA (Merchant: Supplies + 12 Weapons) */}
           {npc.role === 'merchant' && (
             <div className="space-y-3">
-              <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
                 <button
                   type="button"
                   onClick={() => setMerchantTab('supplies')}
@@ -576,6 +579,18 @@ export function NpcModal({
                 >
                   <Swords className="w-3.5 h-3.5" />
                   Toko Senjata ({Object.values(WEAPON_CATALOG).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMerchantTab('armors')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xs text-xs font-display font-bold cursor-pointer ${
+                    merchantTab === 'armors'
+                      ? 'bg-sky-400 text-slate-950'
+                      : 'bg-slate-800/80 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  Toko Zirah ({getArmorsForFaction(hud.faction).length})
                 </button>
               </div>
 
@@ -673,7 +688,7 @@ export function NpcModal({
                     </div>
                   ))}
                 </>
-              ) : (
+              ) : merchantTab === 'weapons' ? (
                 <div className="space-y-2.5">
                   <p className="text-[11px] text-slate-300 leading-relaxed">
                     Setiap jenis senjata mengubah tampilan 3D di tangan, jarak serang, dan PT yang dilatih. Pasang senjata yang sudah dibeli melalui jendela <strong className="text-amber-300">Inventory [I]</strong>.
@@ -755,6 +770,106 @@ export function NpcModal({
                       );
                     })}
                   </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Setiap bagian Zirah (Helm, Atasan, Bawahan, Tangan, Sepatu) langsung mengubah penampilan 3D karaktermu! Kumpulkan 5/5 set Lv.3 atau Lv.5 untuk <strong className="text-sky-300">Bonus Set Zirah</strong>, lalu pasang lewat <strong className="text-amber-300">Inventory [I]</strong>.
+                  </p>
+                  {([1, 2, 3] as ArmorTier[]).map((tier) => {
+                    const tierItems = getArmorsForFaction(hud.faction).filter((a) => a.tier === tier);
+                    const tierHeading =
+                      tier === 1
+                        ? 'Tingkat 1 · Zirah Rekrut (Min Lv.1)'
+                        : tier === 2
+                          ? 'Tingkat 2 · Tipe-B Intense (Min Lv.3 · Set +15% DEF, +60 HP)'
+                          : 'Tingkat 3 · Relik Archon Elit (Min Lv.5 · Set +30% DEF, +160 HP, +40 FP)';
+                    return (
+                      <div key={tier} className="space-y-1.5">
+                        <div className="text-[11px] font-display font-bold text-slate-300 border-b border-slate-800 pb-1">
+                          {tierHeading}
+                        </div>
+                        {tierItems.map((a) => {
+                          const owned = hud.inventory.armors.includes(a.id);
+                          const equipped = hud.equippedArmor[a.slot] === a.id;
+                          const iconKind =
+                            a.slot === 'helm'
+                              ? 'helm'
+                              : a.slot === 'gloves'
+                                ? 'gloves'
+                                : a.slot === 'boots'
+                                  ? 'boots'
+                                  : 'armor';
+                          return (
+                            <div
+                              key={a.id}
+                              className="p-2.5 rounded-xs bg-[#0c1220] border border-slate-800 flex items-center justify-between gap-3"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div
+                                  className="w-10 h-10 shrink-0 rounded-xs flex items-center justify-center bg-[#070c17]"
+                                  style={{ border: `1px solid ${a.accentHex}77` }}
+                                >
+                                  <BagItemIconSvg
+                                    kind={iconKind}
+                                    color={a.accentHex}
+                                    className="w-6 h-6"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className="font-display font-bold text-xs truncate"
+                                      style={{ color: a.accentHex }}
+                                    >
+                                      {a.name}
+                                    </span>
+                                    <span className="text-[10px] px-1 rounded-xs bg-slate-800 text-slate-300 shrink-0">
+                                      {a.slotLabel}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 mt-0.5">
+                                    DEF <strong className="text-sky-300">+{a.defBonus}</strong> · HP{' '}
+                                    <strong className="text-rose-300">+{a.hpBonus}</strong>
+                                    {a.energyBonus > 0 && (
+                                      <>
+                                        {' '}
+                                        · FP <strong className="text-cyan-300">+{a.energyBonus}</strong>
+                                      </>
+                                    )}{' '}
+                                    · Min <strong className="text-amber-300">Lv.{a.minLevel}</strong>
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                {equipped ? (
+                                  <span className="px-2.5 py-1 rounded-xs text-[11px] font-display font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/50">
+                                    Terpasang
+                                  </span>
+                                ) : owned ? (
+                                  <span className="px-2.5 py-1 rounded-xs text-[11px] font-display font-semibold bg-slate-800 text-slate-300 border border-slate-600">
+                                    Dimiliki
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={hud.inventory.credits < a.price}
+                                    onClick={() => {
+                                      const r = onBuyArmor(a.id);
+                                      setFeedback({ text: r.message, tone: r.ok ? 'ok' : 'err' });
+                                    }}
+                                    className="px-3 py-1.5 rounded-xs text-xs font-display font-bold bg-sky-400 text-slate-950 hover:bg-sky-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                                  >
+                                    {a.price} {cfg.currencyName}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
