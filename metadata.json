@@ -1,0 +1,8 @@
+{
+  "name": "Aetheris: Perang Inti",
+  "description": "Game Action-RPG 3D open-world low-poly di Planet Aetheris dengan tiga faksi asimetris, sistem PT, penambangan Prime Ore, tempa senjata +7, dan Core War langsung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
